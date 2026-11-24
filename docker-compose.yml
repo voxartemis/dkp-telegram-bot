@@ -1,0 +1,48 @@
+x-common: &common
+  build: .
+  env_file: .env
+  environment:
+    DATA_DIR: /app/data
+    DATABASE_URL: sqlite+aiosqlite:////app/data/blackwood.sqlite3
+    GOOGLE_CREDENTIALS_FILE: /app/secrets/google-service-account.json
+  volumes:
+    - ./data:/app/data
+    - ./secrets:/app/secrets:ro
+  init: true
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  migrate:
+    <<: *common
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+
+  bot:
+    <<: *common
+    command: ["python", "-m", "app.main"]
+    restart: unless-stopped
+    stop_grace_period: 30s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  scheduler:
+    <<: *common
+    command: ["python", "-m", "app.scheduler"]
+    restart: unless-stopped
+    stop_grace_period: 180s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  worker:
+    <<: *common
+    profiles: ["tools"]
+    command: ["python", "-m", "app.workers.krp_verify"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully

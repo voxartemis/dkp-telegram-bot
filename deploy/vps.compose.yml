@@ -1,0 +1,25 @@
+# Install on this Linux VPS as docker-compose.override.yml beside the base file.
+# UID/GID 1000 belong to artin. No new bridge, subnet, port publishing or NAT.
+x-vps: &vps
+  network_mode: host
+  user: "1000:1000"
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  mem_limit: 512m
+  cpus: 0.75
+  pids_limit: 128
+  build:
+    context: .
+    network: host
+
+services:
+  migrate:
+    <<: *vps
+  bot:
+    <<: *vps
+  scheduler:
+    <<: *vps
+  worker:
+    <<: *vps
