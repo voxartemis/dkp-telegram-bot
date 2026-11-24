@@ -129,6 +129,49 @@ async def test_period_uses_date_field_not_title_and_returns_ledger_dkp(sheets):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("other_header", ["Прочее DKP", "Ручное DKP"])
+@pytest.mark.parametrize("hero_flag, expected_hero", [(True, 400), (False, 0)])
+async def test_month_header_compatibility_preserves_separate_awards(
+    sheets, other_header, hero_flag, expected_hero,
+):
+    service, transport = sheets
+    month = transport.data["Ноябрь 2026"]
+    month[7][6] = other_header
+    month[8][5] = hero_flag
+    month[8][6] = 75
+    # The ledger remains authoritative even if its total differs from the
+    # visible categories. Renaming a category must never recalculate it.
+    month[8][7:9] = [999, 123456]
+    before = copy.deepcopy(transport.data)
+
+    period = await service.get_active_period()
+    balance = await service.get_player_dkp("TokyoDance", period=period)
+
+    assert period.roster == ("TokyoDance", "Alice")
+    assert balance.manual == Decimal(75)
+    assert balance.hero == Decimal(expected_hero)
+    assert balance.total == Decimal(999)
+    assert balance.payout == Decimal(123456)
+    assert transport.data == before
+    assert not transport.writes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other_header", ["Прочее DKP", "Ручное DKP"])
+async def test_month_header_compatibility_does_not_accept_moved_columns(sheets, other_header):
+    service, transport = sheets
+    header = transport.data["Ноябрь 2026"][7]
+    header[6] = other_header
+    header[5], header[6] = header[6], header[5]
+
+    with pytest.raises(NoActivePeriod):
+        await service.get_active_period()
+    service.active_sheet = "Ноябрь 2026"
+    with pytest.raises(NoActivePeriod, match="заголовков DKP"):
+        await service.get_active_period()
+
+
+@pytest.mark.asyncio
 async def test_missing_period_does_not_fall_back_to_old_month(sheets):
     service, transport = sheets
     transport.data["Ноябрь 2026"][5][1] = (date(2026, 9, 1) - GOOGLE_EPOCH).days

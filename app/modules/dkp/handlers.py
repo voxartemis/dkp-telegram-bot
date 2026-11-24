@@ -31,7 +31,8 @@ def format_balance(overview: DKPOverview) -> str:
     if record is None:
         return text
     text += (f"\n\nКМы: {number(record.km)}\nУченики: {number(record.krp)}\n"
-             f"Олимп: {number(record.manual + record.hero)}\nВсего: {number(record.total)}")
+             f"Герой: {number(record.hero)}\nПрочее: {number(record.manual)}\n"
+             f"Всего: {number(record.total)}")
     if record.payout is not None:
         text += f"\n\nПредварительная выплата по DKP в конце месяца: {number(record.payout)} аден"
     return text

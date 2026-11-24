@@ -39,8 +39,10 @@ QUEUE_HEADERS = (
 )
 MONTH_HEADERS = (
     "Основа", "КП", "DKP за КМ", "DKP за КРП", "Рекруты", "Герой",
-    "Ручное DKP", "Всего DKP", "Выплата",
+    "Прочее DKP", "Всего DKP", "Выплата",
 )
+# Historical sheets retain the old label at the same fixed column position.
+LEGACY_MONTH_HEADERS = MONTH_HEADERS[:6] + ("Ручное DKP",) + MONTH_HEADERS[7:]
 GOOGLE_EPOCH = date(1899, 12, 30)
 INPUT_COLUMNS = (0, 1, 2, 3, 4, 6, 7, 8, 11)
 
@@ -90,7 +92,7 @@ def _month_end(start: date) -> date:
 
 def _find_header(rows):
     for i, row in enumerate(rows):
-        if tuple(row[:len(MONTH_HEADERS)]) == MONTH_HEADERS:
+        if tuple(row[:len(MONTH_HEADERS)]) in (MONTH_HEADERS, LEGACY_MONTH_HEADERS):
             return i
     return None
 

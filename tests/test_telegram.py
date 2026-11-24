@@ -565,7 +565,7 @@ async def test_balance_is_read_from_sheet_each_time(harness, command):
     await harness.send(command)
     assert harness.session.texts[-1] == (
         "TokyoDance\nПериод: Ноябрь 2026\nУчастие: ✅ участвует\n\n"
-        "КМы: 300\nУченики: 40\nОлимп: 0\nВсего: 340\n\n"
+        "КМы: 300\nУченики: 40\nГерой: 0\nПрочее: 0\nВсего: 340\n\n"
         "Предварительная выплата по DKP в конце месяца: 1 234 000 000 аден"
     )
     assert keyboard_texts(harness.session.sent[-1]) == ["Мой DKP", "Внести учеников", "Добавить окна", "Правила DKP", "Как получить DKP"]
@@ -577,16 +577,21 @@ async def test_balance_is_read_from_sheet_each_time(harness, command):
     assert harness.sheets.period_reads == 2
 
 
-async def test_profile_combines_olymp_and_keeps_total_from_sheet(harness):
+@pytest.mark.parametrize("command", ["Мой DKP", "Посмотреть DKP"])
+@pytest.mark.parametrize("manual,hero", [(75, 400), (75, 0), (0, 400), (0, 0)])
+async def test_profile_separates_hero_and_other_and_keeps_total_from_sheet(harness, command, manual, hero):
     await harness.repository.bind("123", "TokyoDance")
-    harness.sheets.balance_manual = Decimal(75)
-    harness.sheets.balance_hero = Decimal(400)
+    harness.sheets.balance_manual = Decimal(manual)
+    harness.sheets.balance_hero = Decimal(hero)
     # The ledger total remains authoritative even if other Sheet columns differ.
     harness.sheets.balance_total = Decimal(999)
-    await harness.send("Мой DKP")
-    assert "\nОлимп: 475\nВсего: 999\n" in harness.session.texts[-1]
+    await harness.send(command)
+    assert (
+        f"\nКМы: 300\nУченики: 40\nГерой: {hero}\nПрочее: {manual}\nВсего: 999\n"
+        in harness.session.texts[-1]
+    )
     assert "Ручное" not in harness.session.texts[-1]
-    assert "Герой" not in harness.session.texts[-1]
+    assert "Олимп:" not in harness.session.texts[-1]
     text = "@blackwood_clan_bot"
     await harness.send(text, entities=[mention_entity(text)], chat_type="supergroup", thread_id=42)
     assert harness.session.texts[-1] == "TokyoDance:\n\n999 DKP (1 234 000 000 аден)"
