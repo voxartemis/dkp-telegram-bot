@@ -6,6 +6,8 @@ from app.integrations.agents.adapters import AgentAdapter
 from app.integrations.agents.schemas import VerificationContext, VerificationResult
 from app.modules.dkp.domain import MIN_CONTRIBUTION, normalize_nickname
 
+DISPUTED_COMMENT_PREFIX = "Исходное заключение агента (спорное, не установленный факт): "
+
 
 class InvalidAgentResult(ValueError):
     pass
@@ -115,12 +117,30 @@ class AgentVerificationService:
                 reasons.append("Данные агента о составе или дублях требуют сверки")
             if item.contribution_valid != contribution_valid:
                 reasons.append("Оценка вклада агента не совпадает с указанными числами")
-            status = "fail" if hard_fail or item.result == "fail" else (
-                "review" if reasons or item.result == "review" else "pass"
+            # Only a rejection established by the deterministic checks is final
+            # enough for FAIL. The agent's verdict alone is not evidence. This
+            # also handles old checkpoints whose false duplicate flag was already
+            # corrected while their unsubstantiated FAIL was retained.
+            unsupported_agent_failure = item.result == "fail" and not hard_fail
+            status = "fail" if hard_fail else (
+                "review" if reasons or item.result in {"review", "fail"} else "pass"
             )
             # Revalidating a saved checkpoint must not multiply the same warning.
-            additions = [reason for reason in reasons if reason not in item.comment]
-            comment = "; ".join(filter(None, [item.comment, *additions]))[:3000]
+            # A quoted, disputed claim is not a finding already established by
+            # the service. In particular it must not hide a later real duplicate.
+            previous_findings = item.comment.split(DISPUTED_COMMENT_PREFIX, 1)[0]
+            additions = [reason for reason in reasons if reason not in previous_findings]
+            if unsupported_agent_failure:
+                comment = "\n".join(filter(None, [
+                    "REVIEW — исходный отказ агента не был подтверждён проверками; "
+                    "требуется ручной разбор.",
+                    "; ".join(reasons),
+                    f"{DISPUTED_COMMENT_PREFIX}{item.comment}",
+                ]))[:3000]
+            else:
+                # Put new findings first so a long agent comment cannot hide
+                # them. A later proven rejection precedes earlier review notes.
+                comment = "; ".join(filter(None, [*additions, item.comment]))[:3000]
             checked.append(item.model_copy(update={
                 "nickname": originals[key],
                 "is_current_dkp_main": is_main,
