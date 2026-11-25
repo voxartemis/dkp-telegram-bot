@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     agent_api_key: SecretStr | None = None
     agent_timeout_seconds: int = Field(default=120, ge=1, le=3600)
     worker_interval_seconds: int = Field(default=86400, ge=60)
+    dkp_notifications_enabled: bool = True
+    notification_interval_seconds: int = Field(default=60, ge=30)
     max_images_per_submission: int = Field(default=50, ge=2, le=100)
     max_image_bytes: int = Field(default=20_000_000, ge=1024)
     log_level: str = "INFO"

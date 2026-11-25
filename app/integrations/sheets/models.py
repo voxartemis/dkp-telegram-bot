@@ -73,6 +73,10 @@ class NoActivePeriod(SheetsConfigurationError):
     pass
 
 
+class MissingPeriod(NoActivePeriod):
+    """No monthly sheet covers the requested date; ambiguity is a different error."""
+
+
 class PlayerNotEligible(SheetsError):
     pass
 

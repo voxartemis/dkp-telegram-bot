@@ -142,6 +142,8 @@ async def deliver_notifications(database: Database, transport,
     repository = Repository(database)
     async with database.sessions() as session:
         notifications = list(await session.scalars(select(Notification).where(
+            Notification.kind == "admin_report",
+            Notification.retryable.is_(True),
             Notification.status.in_(("pending", "failed")),
             Notification.available_at <= utcnow(),
         ).order_by(Notification.id)))

@@ -220,6 +220,6 @@ def test_migration_preserves_existing_binding_and_can_upgrade_from_old_database(
                    check=True, capture_output=True)
     with sqlite3.connect(database) as connection:
         assert connection.execute("SELECT * FROM users").fetchall() == before
-        assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0002",)
+        assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0003_award_notifications",)
         assert connection.execute("SELECT COUNT(*) FROM registration_requests").fetchone() == (0,)
         assert connection.execute("SELECT COUNT(*) FROM registration_notifications").fetchone() == (0,)

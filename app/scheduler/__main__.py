@@ -62,6 +62,92 @@ async def main():
 
 
 async def run_schedule(settings, stop: asyncio.Event):
+    tasks = [asyncio.create_task(_supervise(run_krp_schedule, settings, stop))]
+    if settings.dkp_notifications_enabled:
+        tasks.append(asyncio.create_task(_supervise(run_notification_schedule, settings, stop)))
+    try:
+        await asyncio.gather(*tasks)
+    finally:
+        stop.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def _supervise(schedule, settings, stop: asyncio.Event):
+    """A broken schedule must not terminate or stall its independent sibling."""
+    while not stop.is_set():
+        try:
+            await schedule(settings, stop)
+        except Exception as exc:
+            logger.error("Schedule failed task=%s error=%s", schedule.__name__, type(exc).__name__)
+        if not stop.is_set():
+            await _pause(stop, 60)
+
+
+async def _pause(stop: asyncio.Event, seconds: float):
+    try:
+        await asyncio.wait_for(stop.wait(), timeout=seconds)
+    except TimeoutError:
+        pass
+
+
+async def _stop_child(process, waiter):
+    if process.returncode is None:
+        try:
+            process.terminate()
+        except ProcessLookupError:
+            pass
+    try:
+        # Leave five seconds of the 150-second budget for a forced exit.
+        await asyncio.wait_for(asyncio.shield(waiter), timeout=145)
+    except TimeoutError:
+        if process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+        try:
+            await asyncio.wait_for(asyncio.shield(waiter), timeout=5)
+        except TimeoutError:
+            logger.error("Worker did not exit after termination")
+
+
+async def run_child(module: str, args: list[str], stop: asyncio.Event) -> int | None:
+    if stop.is_set():
+        return None
+    try:
+        process = await asyncio.create_subprocess_exec(sys.executable, "-m", module, *args)
+    except OSError as exc:
+        logger.error("Worker start failed module=%s error=%s", module, type(exc).__name__)
+        return 1
+    waiter = asyncio.create_task(process.wait())
+    stopped = asyncio.create_task(stop.wait())
+    try:
+        done, _ = await asyncio.wait({waiter, stopped}, return_when=asyncio.FIRST_COMPLETED)
+        if stopped in done:
+            await _stop_child(process, waiter)
+            return None
+        return waiter.result()
+    except asyncio.CancelledError:
+        await _stop_child(process, waiter)
+        raise
+    finally:
+        stopped.cancel()
+        if not waiter.done():
+            waiter.cancel()
+        await asyncio.gather(stopped, waiter, return_exceptions=True)
+
+
+async def run_notification_schedule(settings, stop: asyncio.Event):
+    logger.info("Player DKP notifications enabled; interval=%ss", settings.notification_interval_seconds)
+    while not stop.is_set():
+        code = await run_child("app.workers.dkp_notify", [], stop)
+        if code is None:
+            return
+        logger.info("Notification worker exited code=%s", code)
+        await _pause(stop, settings.notification_interval_seconds)
+
+
+async def run_krp_schedule(settings, stop: asyncio.Event):
     checkpoint = settings.data_dir / "scheduler.json"
     external_agent = settings.agent_provider == "agent"
     # Agent mode is orchestrated by the scheduled agent, not a second daily
@@ -75,37 +161,20 @@ async def run_schedule(settings, stop: asyncio.Event):
         full_batch = next_run is not None and now >= next_run
         if full_batch or now >= next_maintenance:
             args = ["--daily-report"] if full_batch else ["--maintenance-only"]
-            process = await asyncio.create_subprocess_exec(sys.executable, "-m", "app.workers.krp_verify", *args)
-            waiter = asyncio.create_task(process.wait())
-            stopped = asyncio.create_task(stop.wait())
-            done, _ = await asyncio.wait({waiter, stopped}, return_when=asyncio.FIRST_COMPLETED)
-            if stopped in done:
-                if process.returncode is None:
-                    process.terminate()
-                # Worker handles SIGTERM by finishing its current submission and
-                # preserving checkpoints, then stops claiming additional jobs.
-                try:
-                    await asyncio.wait_for(asyncio.shield(waiter), timeout=150)
-                except TimeoutError:
-                    process.kill()
-                    await waiter
+            code = await run_child("app.workers.krp_verify", args, stop)
+            if code is None:
                 return
-            stopped.cancel()
-            await asyncio.gather(stopped, return_exceptions=True)
             # Infrastructure failures retry sooner; successful collection runs daily.
             # Explicit /retry runs independently in a child worker.
             now = datetime.now(UTC)
             next_maintenance = now + timedelta(seconds=60)
             if full_batch:
-                delay = settings.worker_interval_seconds if process.returncode == 0 else 300
+                delay = settings.worker_interval_seconds if code == 0 else 300
                 next_run = now + timedelta(seconds=delay)
                 save_next_run(checkpoint, next_run, settings.worker_interval_seconds, now)
-                logger.info("KRP worker exited code=%s; next run=%s", process.returncode, next_run.isoformat())
-        try:
-            due = next_maintenance if next_run is None else min(next_run, next_maintenance)
-            await asyncio.wait_for(stop.wait(), timeout=min(30, max(0.1, (due - datetime.now(UTC)).total_seconds())))
-        except TimeoutError:
-            pass
+                logger.info("KRP worker exited code=%s; next run=%s", code, next_run.isoformat())
+        due = next_maintenance if next_run is None else min(next_run, next_maintenance)
+        await _pause(stop, min(30, max(0.1, (due - datetime.now(UTC)).total_seconds())))
 
 
 if __name__ == "__main__":

@@ -218,3 +218,61 @@ class Notification(Base):
     last_error: Mapped[str | None] = mapped_column(Text)
     sent_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
+    kind: Mapped[str] = mapped_column(String(32), default="admin_report", server_default="admin_report", index=True)
+    retryable: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
+
+
+class AwardSyncState(Base):
+    __tablename__ = "award_sync_state"
+
+    source: Mapped[str] = mapped_column(String(16), primary_key=True)
+    initialized_at: Mapped[datetime] = mapped_column(UTCDateTime())
+    last_success_at: Mapped[datetime] = mapped_column(UTCDateTime())
+
+
+class AwardItem(Base):
+    """Last observed ledger item, never an independently calculated player balance."""
+
+    __tablename__ = "award_items"
+    key: Mapped[str] = mapped_column(String(768), primary_key=True)
+    source: Mapped[str] = mapped_column(String(16), index=True)
+    source_id: Mapped[str] = mapped_column(String(256))
+    recipient_main: Mapped[str] = mapped_column(String(128))
+    recipient_key: Mapped[str] = mapped_column(String(256), index=True)
+    student_nickname: Mapped[str] = mapped_column(String(128))
+    label: Mapped[str] = mapped_column(String(128))
+    occurred_on: Mapped[date] = mapped_column(Date)
+    period_start: Mapped[date] = mapped_column(Date)
+    amount: Mapped[str] = mapped_column(String(64))
+    sheet_status: Mapped[str] = mapped_column(String(32))
+    revision: Mapped[int] = mapped_column(Integer, default=0)
+    seen_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
+
+
+class AwardEvent(Base):
+    """Immutable observed changes, with per-item delivery state and optional outbox batch."""
+
+    __tablename__ = "award_events"
+    __table_args__ = (
+        UniqueConstraint("award_key", "revision", "part", name="uq_award_event_revision"),
+        CheckConstraint("kind IN ('award','correction')", name="ck_award_event_kind"),
+        CheckConstraint("delivery_state IN ('pending','unbound','queued','sent','blocked')", name="ck_award_delivery_state"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    award_key: Mapped[str] = mapped_column(ForeignKey("award_items.key"), index=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    part: Mapped[int] = mapped_column(Integer, default=0)
+    kind: Mapped[str] = mapped_column(String(16))
+    source: Mapped[str] = mapped_column(String(16))
+    source_id: Mapped[str] = mapped_column(String(256))
+    recipient_main: Mapped[str] = mapped_column(String(128))
+    recipient_key: Mapped[str] = mapped_column(String(256), index=True)
+    student_nickname: Mapped[str] = mapped_column(String(128))
+    label: Mapped[str] = mapped_column(String(128))
+    occurred_on: Mapped[date] = mapped_column(Date)
+    period_start: Mapped[date] = mapped_column(Date)
+    previous_amount: Mapped[str] = mapped_column(String(64))
+    new_amount: Mapped[str] = mapped_column(String(64))
+    delivery_state: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    notification_id: Mapped[int | None] = mapped_column(ForeignKey("notifications.id"), index=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)

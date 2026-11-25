@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 from app.modules.dkp.domain import MIN_CONTRIBUTION, normalize_nickname
 
 from .models import (
+    MissingPeriod,
     NoActivePeriod,
     Period,
     PlayerDKP,
@@ -187,6 +188,16 @@ class GoogleSheetsService:
     async def get_active_period(self) -> Period:
         return await self._resolve_period(self.active_sheet)
 
+    async def get_award_snapshot(self, source: str):
+        from .awards import get_award_snapshot
+
+        return await get_award_snapshot(self, source)
+
+    async def get_award_total(self, recipient_main: str, period_start: date) -> tuple[str, Decimal | None]:
+        from .awards import get_award_total
+
+        return await get_award_total(self, recipient_main, period_start)
+
     async def get_period_at(self, when: datetime) -> Period:
         """Resolve the immutable financial period of a timestamped Telegram event.
 
@@ -232,8 +243,8 @@ class GoogleSheetsService:
                 candidates.append((start, title, end, header, grid["rowCount"]))
         if not candidates:
             if requested_title:
-                raise NoActivePeriod("Указанный DKP-лист не соответствует календарному месяцу проверяемой даты.")
-            raise NoActivePeriod("Нет действующего месячного DKP-листа. Проверьте «Начало месяца» или DKP_ACTIVE_SHEET.")
+                raise MissingPeriod("Указанный DKP-лист не соответствует календарному месяцу проверяемой даты.")
+            raise MissingPeriod("Нет действующего месячного DKP-листа. Проверьте «Начало месяца» или DKP_ACTIVE_SHEET.")
         candidates.sort(reverse=True)
         if len(candidates) > 1 and candidates[0][0] == candidates[1][0]:
             raise NoActivePeriod("Несколько DKP-листов с одной датой начала. Укажите DKP_ACTIVE_SHEET.")
