@@ -14,6 +14,11 @@ KM_HEADERS = (
     "Персонажи со скрина", "Источник / скрин", "Кто прислал", "Статус",
     "Живых в КП", "DKP", "Комментарий", "Доп. основы",
 )
+AWARD_QUEUE_HEADERS = ("ID начисления", "Дата", "Тип начисления") + KM_HEADERS[3:]
+KM_QUEUE_FORMATS = (
+    ("Очередь начислений", AWARD_QUEUE_HEADERS),
+    ("КМ Очередь", KM_HEADERS),
+)
 STATUSES = {"На проверке", "Подтверждено", "Отклонено"}
 MONTH_NAMES = (
     "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
@@ -116,9 +121,14 @@ async def get_award_snapshot(service, source: str) -> list[AwardSnapshot]:
 
     if source not in {"krp", "km"}:
         raise ValueError("Unknown award source")
-    title = "КРП Очередь" if source == "krp" else "КМ Очередь"
-    headers = QUEUE_HEADERS if source == "krp" else KM_HEADERS
     metadata = await service._metadata()
+    if source == "krp":
+        title, headers = "КРП Очередь", QUEUE_HEADERS
+    else:
+        queues = [(title, headers) for title, headers in KM_QUEUE_FORMATS if title in metadata]
+        if len(queues) > 1:
+            raise SheetsConfigurationError("Найдены оба листа очереди начислений. Нужен один источник начислений.")
+        title, headers = queues[0] if queues else KM_QUEUE_FORMATS[0]
     properties = metadata.get(title, {}).get("gridProperties", {})
     count = properties.get("rowCount", 0)
     if count < 1 or properties.get("columnCount", 0) < len(headers):
@@ -135,7 +145,7 @@ async def get_award_snapshot(service, source: str) -> list[AwardSnapshot]:
         source_id = _text(_at(row, 0), "ID", 256)
         recipient = _nickname(_at(row, 2 if source == "krp" else 3), "получатель")
         student = _nickname(_at(row, 3), "ученик") if source == "krp" else ""
-        label = "Ученики" if source == "krp" else _text(_at(row, 2), "тип КМ", 128)
+        label = "Ученики" if source == "krp" else _text(_at(row, 2), "тип начисления", 128)
         status = _at(row, 8 if source == "krp" else 10)
         if status not in STATUSES:
             raise SheetsConfigurationError(f"Неизвестный статус начисления в «{title}».")

@@ -310,16 +310,21 @@ class GoogleSheetsService:
         if len(matching) != 1:
             raise PlayerNotEligible("Состав изменился во время чтения. Повторите запрос.")
         row = matching[0]
-        rules = await self.get_rules()
-        hero_flag = _cell(row, 5)
-        if hero_flag not in (True, False, "", None):
-            raise SheetsConfigurationError("В колонке «Герой» ожидается checkbox.")
+        hero_value = _cell(row, 5)
+        # New monthly sheets contain the awarded DKP itself. Only actual legacy
+        # checkboxes use the rule rate; numeric 0/1 must never act like booleans.
+        if isinstance(hero_value, bool):
+            hero = (await self.get_rules()).hero_dkp if hero_value else Decimal(0)
+        else:
+            hero = _number(hero_value)
+        if hero < 0:
+            raise SheetsConfigurationError("В колонке «Герой» обнаружено отрицательное начисление DKP.")
         payout = _cell(row, 8)
         sales = _find_label(rows[:header], "Продано дропа на")
         return PlayerDKP(
             main_character=str(row[0]), period=period,
             km=_number(_cell(row, 2)), krp=_number(_cell(row, 3)),
-            manual=_number(_cell(row, 6)), hero=rules.hero_dkp if hero_flag is True else Decimal(0),
+            manual=_number(_cell(row, 6)), hero=hero,
             total=_number(_cell(row, 7)),
             payout=None if payout in (None, "") or sales in (None, "") else _number(payout),
             recruits=_number(_cell(row, 4)),

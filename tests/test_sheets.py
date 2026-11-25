@@ -130,7 +130,9 @@ async def test_period_uses_date_field_not_title_and_returns_ledger_dkp(sheets):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("other_header", ["Прочее DKP", "Ручное DKP"])
-@pytest.mark.parametrize("hero_flag, expected_hero", [(True, 400), (False, 0)])
+@pytest.mark.parametrize("hero_flag, expected_hero", [
+    (True, 400), (False, 0), (0, 0), (1, 1), (400, 400), (800, 800),
+])
 async def test_month_header_compatibility_preserves_separate_awards(
     sheets, other_header, hero_flag, expected_hero,
 ):
@@ -154,6 +156,44 @@ async def test_month_header_compatibility_preserves_separate_awards(
     assert balance.payout == Decimal(123456)
     assert transport.data == before
     assert not transport.writes
+
+
+@pytest.mark.asyncio
+async def test_numeric_hero_does_not_depend_on_rules_or_recalculate_ledger(sheets):
+    service, transport = sheets
+    month = transport.data["Ноябрь 2026"]
+    month[8][5:9] = [800, 75, 999, 123456]
+    del transport.data["Правила"]
+
+    balance = await service.get_player_dkp("TokyoDance")
+
+    assert balance.hero == Decimal(800)
+    assert balance.manual == Decimal(75)
+    assert balance.total == Decimal(999)
+    assert balance.payout == Decimal(123456)
+    assert not transport.writes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [-1, "#REF!", "TRUE", "NaN", "Infinity", "-Infinity", float("nan")])
+async def test_invalid_numeric_hero_is_not_silently_zero(sheets, value):
+    service, transport = sheets
+    transport.data["Ноябрь 2026"][8][5] = value
+
+    with pytest.raises(SheetsConfigurationError):
+        await service.get_player_dkp("TokyoDance")
+    assert not transport.writes
+
+
+@pytest.mark.asyncio
+async def test_numeric_hero_read_does_not_bypass_crp_rules_validation(sheets):
+    service, transport = sheets
+    transport.data["Ноябрь 2026"][8][5] = 400
+    transport.data["Правила"][2][1] = 11000
+
+    assert (await service.get_player_dkp("TokyoDance")).hero == Decimal(400)
+    with pytest.raises(SheetsConfigurationError, match="Порог КРП"):
+        await service.get_rules()
 
 
 @pytest.mark.asyncio

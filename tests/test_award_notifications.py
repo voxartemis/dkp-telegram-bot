@@ -231,6 +231,112 @@ async def test_same_km_has_separate_items_per_recipient(harness):
     assert {Decimal(e.new_amount) for e in events} == {Decimal(170), Decimal(200)}
 
 
+@pytest.mark.parametrize("label,amount,reason", [
+    ("Герой", 400, "за геройство"),
+    ("Прочее", 200, "по категории «Прочее»"),
+])
+async def test_unified_queue_reuses_km_baseline_and_notifies_new_categories_once(harness, label, amount, reason):
+    await harness.repository.bind("123", "TokyoDance")
+    previous_km = km(300)
+    harness.sheets.rows["km"] = [previous_km]
+    await harness.notifier.run_once()
+    baseline = {state.source: state.initialized_at for state in await harness.rows(AwardSyncState)}
+
+    # Renaming the tab does not change the snapshot source, original ID or key.
+    # The unified queue adds new categories alongside the old confirmed rows.
+    pending = replace(km(0, source_id="AW-20261125-01"), label=label)
+    harness.sheets.rows["km"] = [pending, replace(previous_km)]
+    harness.notifier = AwardNotifier(harness.database, harness.sheets, harness.transport)
+    await harness.notifier.run_once()
+    assert await harness.rows(AwardEvent) == []
+    assert await harness.rows(Notification) == []
+    assert {state.source: state.initialized_at for state in await harness.rows(AwardSyncState)} == baseline
+    items = await harness.rows(AwardItem)
+    assert {item.key for item in items} == {previous_km.key, pending.key}
+    assert {item.source for item in items} == {"km"}
+
+    approved = replace(pending, amount=Decimal(amount), status="Подтверждено")
+    harness.sheets.rows["km"] = [previous_km, approved]
+    harness.sheets.total = Decimal(1703)
+    await harness.notifier.run_once()
+    await harness.notifier.run_once()
+    events = await harness.rows(AwardEvent)
+    assert len(events) == 1 and events[0].award_key == pending.key
+    assert events[0].source == "km" and events[0].kind == "award"
+    assert len(harness.transport.messages) == 1
+    message = harness.transport.messages[0][1]
+    assert f"✅ Начислено +{amount} DKP {reason}" in message
+    assert f"{label} · 25.11.2026" in message
+    assert "Начисление: AW-20261125-01" in message
+    assert "КМ" not in message and "Блесс" not in message
+    assert "Всего DKP за этот период сейчас: 1 703" in message
+
+    harness.sheets.rows["km"] = [previous_km, replace(approved, amount=Decimal(amount + 25))]
+    harness.sheets.total = Decimal(1711)
+    await harness.notifier.run_once()
+    await harness.notifier.run_once()
+    events = await harness.rows(AwardEvent)
+    assert len(events) == 2 and events[-1].kind == "correction"
+    assert len(harness.transport.messages) == 2
+    message = harness.transport.messages[-1][1]
+    assert "📝 Корректировка DKP" in message
+    assert f"Было: {amount}\nСтало: {amount + 25}\nИзменение: +25 DKP" in message
+    assert f"{label} · 25.11.2026" in message and "Начисление: AW-20261125-01" in message
+    assert "КМ" not in message
+    assert "Всего DKP за этот период сейчас: 1 711" in message
+
+
+async def test_award_type_and_amount_correction_uses_current_category(harness):
+    await harness.repository.bind("123", "TokyoDance")
+    original = km(300)
+    harness.sheets.rows["km"] = [original]
+    await harness.notifier.run_once()
+
+    harness.sheets.rows["km"] = [replace(original, label="Герой", amount=Decimal(400))]
+    await harness.notifier.run_once()
+    event, = await harness.rows(AwardEvent)
+    assert event.award_key == original.key
+    assert event.label == "Герой" and event.kind == "correction"
+    assert (event.previous_amount, event.new_amount) == ("300", "400")
+    text = harness.transport.messages[-1][1]
+    assert "Корректировка DKP" in text and "Изменение: +100 DKP" in text
+    assert "Герой · 25.11.2026" in text and f"Начисление: {original.source_id}" in text
+    assert "Блесс" not in text and "КМ:" not in text
+
+
+async def test_award_category_change_without_amount_change_does_not_create_event(harness):
+    await harness.repository.bind("123", "TokyoDance")
+    original = km(300)
+    harness.sheets.rows["km"] = [original]
+    await harness.notifier.run_once()
+
+    harness.sheets.rows["km"] = [replace(original, label="Прочее")]
+    await harness.notifier.run_once()
+    item, = await harness.rows(AwardItem)
+    assert item.key == original.key and item.label == "Прочее" and item.amount == "300"
+    assert item.revision == 0
+    assert await harness.rows(AwardEvent) == []
+    assert await harness.rows(Notification) == []
+    assert harness.transport.messages == []
+
+
+async def test_period_reassignment_preserves_old_category_and_uses_new_category(harness):
+    original = km(300)
+    harness.sheets.rows["km"] = [original]
+    await harness.notifier.run_once()
+
+    harness.sheets.rows["km"] = [replace(original, label="Герой", amount=Decimal(400),
+                                       occurred_on=date(2026, 12, 1))]
+    await harness.notifier.run_once()
+    events = await harness.rows(AwardEvent)
+    assert [(e.label, e.period_start, e.previous_amount, e.new_amount) for e in events] == [
+        ("Блесс", NOVEMBER, "300", "0"),
+        ("Герой", date(2026, 12, 1), "0", "400"),
+    ]
+    assert {e.award_key for e in events} == {original.key}
+    assert {e.kind for e in events} == {"correction"}
+
+
 async def test_unicode_spelling_and_row_order_do_not_create_new_award(harness):
     await harness.repository.bind("123", "TokyoDance")
     await harness.notifier.run_once()

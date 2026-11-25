@@ -36,6 +36,7 @@ def signed(value):
 
 def event_text(events, period_title, total):
     first = events[0]
+    category = first.label.casefold() if first.source == "km" else ""
     previous = sum((Decimal(e.previous_amount) for e in events), Decimal(0))
     current = sum((Decimal(e.new_amount) for e in events), Decimal(0))
     if first.kind == "correction":
@@ -45,15 +46,19 @@ def event_text(events, period_title, total):
             lines += [f"{e.student_nickname}: {number(e.previous_amount)} → {number(e.new_amount)} "
                       f"({signed(Decimal(e.new_amount) - Decimal(e.previous_amount))})" for e in events]
     else:
-        reason = "учеников" if first.source == "krp" else "КМ"
-        lines = [f"✅ Начислено {signed(current - previous)} DKP за {reason}"]
+        if first.source == "krp":
+            reason = "за учеников"
+        else:
+            reason = {"герой": "за геройство", "прочее": "по категории «Прочее»"}.get(category, "за КМ")
+        lines = [f"✅ Начислено {signed(current - previous)} DKP {reason}"]
         if first.source == "krp":
             lines.append("Ученики: " + ", ".join(e.student_nickname for e in events))
     lines.insert(1, first.recipient_main)
     if first.source == "krp":
         lines.append(f"Заявка: {first.source_id}")
     else:
-        lines += [f"{first.label} · {first.occurred_on:%d.%m.%Y}", f"КМ: {first.source_id}"]
+        identity_label = "Начисление" if category in {"герой", "прочее"} else "КМ"
+        lines += [f"{first.label} · {first.occurred_on:%d.%m.%Y}", f"{identity_label}: {first.source_id}"]
     lines.append(f"Период: {period_title}")
     lines.append(f"Всего DKP за этот период сейчас: {number(total)}" if total is not None
                  else "Общий DKP за этот период недоступен в таблице.")
@@ -115,6 +120,8 @@ class AwardNotifier:
                     # A first positive observation after a zero pending row is an
                     # award. Reinstatement after a previously observed award is a correction.
                     kind = "correction" if previous or item.revision else "award"
+                    for name, value in self._fields(snapshot).items():
+                        setattr(item, name, value)
                     session.add(self._event(item, revision, previous, amount, kind=kind))
                     changed += 1
                 item.revision = revision

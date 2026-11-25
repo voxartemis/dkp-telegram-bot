@@ -13,7 +13,7 @@ from app.integrations.sheets import (
     SheetsConfigurationError,
     SheetsUnavailable,
 )
-from app.integrations.sheets.awards import KM_HEADERS, AwardSnapshot
+from app.integrations.sheets.awards import AWARD_QUEUE_HEADERS, KM_HEADERS, AwardSnapshot
 from app.integrations.sheets.service import GOOGLE_EPOCH, MONTH_HEADERS, QUEUE_HEADERS
 
 
@@ -69,7 +69,8 @@ class GridTransport:
             raise self.error
         if path == "" and "ranges" not in params:
             return {"sheets": [{"properties": {"title": title, "sheetId": index,
-                    "gridProperties": {"rowCount": len(rows), "columnCount": 15 if title == "КМ Очередь" else 12}}}
+                    "gridProperties": {"rowCount": len(rows),
+                                       "columnCount": 15 if title in {"КМ Очередь", "Очередь начислений"} else 12}}}
                     for index, (title, rows) in enumerate(self.rows.items())]}
         area = params["ranges"] if path == "" else unquote(path.removeprefix("/values/"))
         match = re.fullmatch(r"'(.+)'!([A-Z])(\d+):([A-Z])(\d+)", area)
@@ -117,6 +118,82 @@ def test_keys_normalize_unicode_without_merging_distinct_recipients_or_ids():
     assert AwardSnapshot("km", "KM-1", "Main", a.occurred_on, a.amount, a.status, "Блески").key != (
         AwardSnapshot("km", "KM-1", "OtherMain", a.occurred_on, a.amount, a.status, "Блески").key
     )
+
+
+def rename_award_queue(transport):
+    rows = transport.rows.pop("КМ Очередь")
+    rows[0] = [literal(value) for value in AWARD_QUEUE_HEADERS]
+    transport.rows["Очередь начислений"] = rows
+    return rows
+
+
+async def test_queue_rename_preserves_existing_award_identity_and_values(sheets):
+    service, transport = sheets
+    transport.rows["КМ Очередь"] += [
+        award_row("km", source_id="KM-17", amount=120),
+        award_row("km", source_id="KM-17", recipient="OtherMain", amount=200),
+    ]
+    before = await service.get_award_snapshot("km")
+    rows = rename_award_queue(transport)
+    rows[1:] = reversed(rows[1:])
+    after = await service.get_award_snapshot("km")
+    assert {item.key: item for item in before} == {item.key: item for item in after}
+    assert all(item.source == "km" for item in after)
+    assert json.loads(before[0].key) == ["km", "KM-17", "tokyodance"]
+
+
+@pytest.mark.parametrize("label,amount", [("Герой", 400), ("Прочее", 75.5), ("Блески", 100)])
+async def test_unified_queue_keeps_category_and_reads_exact_ledger_amount(sheets, label, amount):
+    service, transport = sheets
+    rows = rename_award_queue(transport)
+    row = award_row("km", source_id="AWARD-42", amount=amount)
+    row[2] = literal(label)
+    rows.append(row)
+    item, = await service.get_award_snapshot("km")
+    assert (item.source, item.source_id, item.label) == ("km", "AWARD-42", label)
+    assert item.amount == Decimal(str(amount))
+    assert item.status == "Подтверждено"
+    assert item.recipient_main == "TokyoDance"
+    assert await service.get_award_total(item.recipient_main, item.period_start) == ("Ноябрь 2026", Decimal(713))
+
+
+@pytest.mark.parametrize("label", ["Герой", "Прочее"])
+@pytest.mark.parametrize("status", ["На проверке", "Отклонено"])
+async def test_unified_queue_rejects_positive_amount_before_manual_approval(sheets, label, status):
+    service, transport = sheets
+    rows = rename_award_queue(transport)
+    row = award_row("km", status=status, amount=400)
+    row[2] = literal(label)
+    rows.append(row)
+    with pytest.raises(SheetsConfigurationError, match="не согласованы"):
+        await service.get_award_snapshot("km")
+    row[12] = formula(0)
+    item, = await service.get_award_snapshot("km")
+    assert (item.label, item.status, item.amount) == (label, status, Decimal(0))
+
+
+async def test_two_queue_names_are_ambiguous_instead_of_combining_or_resetting_history(sheets):
+    service, transport = sheets
+    transport.rows["Очередь начислений"] = [[literal(value) for value in AWARD_QUEUE_HEADERS]]
+    with pytest.raises(SheetsConfigurationError, match="оба листа"):
+        await service.get_award_snapshot("km")
+    assert all("ranges" not in params for _, _, params in transport.calls)
+
+
+@pytest.mark.parametrize("index,bad_header", [(0, "ID КМ"), (2, "Тип КМ"), (12, "DKP за КМ")])
+async def test_new_queue_requires_its_explicit_header_contract(sheets, index, bad_header):
+    service, transport = sheets
+    rows = rename_award_queue(transport)
+    rows[0][index] = literal(bad_header)
+    with pytest.raises(SheetsConfigurationError, match="Изменены заголовки"):
+        await service.get_award_snapshot("km")
+
+
+async def test_unknown_queue_rename_is_not_guessed(sheets):
+    service, transport = sheets
+    transport.rows["Неизвестная очередь"] = transport.rows.pop("КМ Очередь")
+    with pytest.raises(SheetsConfigurationError, match="отсутствует"):
+        await service.get_award_snapshot("km")
 
 
 async def test_pending_and_rejected_items_remain_independent_in_snapshot(sheets):
