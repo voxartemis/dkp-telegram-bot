@@ -10,6 +10,7 @@ from app.integrations.sheets import GoogleSheetsService
 from app.logging_setup import configure_logging
 from app.modules.dkp.handlers import build_group_router, build_router
 from app.modules.dkp.service import DKPService
+from app.modules.dkp.window_management import build_window_management_router
 from app.modules.dkp.windows import WindowsService, build_windows_router
 from app.registration.handlers import build_registration_router
 from app.registration.members import MembersService
@@ -42,9 +43,9 @@ async def main():
     dispatcher.include_router(build_members_router(MembersService(repository, settings.telegram_admin_ids)))
     dispatcher.include_router(build_registration_router(registration, settings))
     dispatcher.include_router(build_admin_router(repository, sheets, settings))
-    dispatcher.include_router(build_windows_router(WindowsService(dkp, settings.data_dir,
-                                                                 admin_ids=settings.telegram_admin_ids),
-                                                   admin_ids=settings.telegram_admin_ids))
+    windows = WindowsService(dkp, settings.data_dir, admin_ids=settings.telegram_admin_ids)
+    dispatcher.include_router(build_window_management_router(windows, admin_ids=settings.telegram_admin_ids))
+    dispatcher.include_router(build_windows_router(windows, admin_ids=settings.telegram_admin_ids))
     dispatcher.include_router(build_router(dkp, settings))
     notifications = [
         asyncio.create_task(RegistrationNotifier(registration, bot).run()),

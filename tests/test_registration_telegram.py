@@ -193,7 +193,7 @@ async def test_one_pending_request_cannot_be_changed_by_reentering_registration(
 async def test_bound_player_cannot_change_main_through_registration(registration, command):
     await registration.repository.bind("123", "TokyoDance")
     await registration.send(command)
-    assert keyboard_texts(registration.session.sent[-1]) == ["Мой DKP", "Внести учеников", "Добавить окна", "Правила DKP", "Как получить DKP"]
+    assert keyboard_texts(registration.session.sent[-1]) == ["Мой DKP", "Внести учеников", "Мои окна", "Правила DKP", "Как получить DKP"]
     await registration.send("AnotherMain")
     assert (await registration.repository.get_user(123)).main_character == "TokyoDance"
     assert await registration.service.get_pending_for_user(123) is None
@@ -211,7 +211,7 @@ async def test_cancel_discards_only_unsubmitted_registration(registration, cance
     assert await registration.state() is None
     assert await registration.service.get_pending_for_user(123) is None
     assert (await registration.repository.get_user(123)).active == bound_during_draft
-    expected = ["Мой DKP", "Внести учеников", "Добавить окна", "Правила DKP", "Как получить DKP"] if bound_during_draft else ["Регистрация"]
+    expected = ["Мой DKP", "Внести учеников", "Мои окна", "Правила DKP", "Как получить DKP"] if bound_during_draft else ["Регистрация"]
     assert keyboard_texts(registration.session.sent[-1]) == expected
 
 
@@ -225,7 +225,7 @@ async def test_bad_nick_keeps_draft_for_correction(registration, invalid):
     assert (await registration.service.get_pending_for_user(123)).requested_main == "TokyoDance"
 
 
-@pytest.mark.parametrize("button", ["Правила DKP", "Как получить DKP"])
+@pytest.mark.parametrize("button", ["Правила DKP", "Как получить DKP", "Мои окна", "Добавить окна"])
 async def test_info_button_text_cannot_be_submitted_as_main_during_registration(registration, button):
     await registration.send("Регистрация")
     await registration.send(button)
@@ -340,7 +340,7 @@ async def test_registration_notifications_survive_restart_and_do_not_depend_on_a
                    if isinstance(method, SendMessage) and method.chat_id == 123]
         assert len(notices) == 1
         assert "подтверждена" in notices[0].text and "TokyoDance" in notices[0].text
-        assert keyboard_texts(notices[0]) == ["Мой DKP", "Внести учеников", "Добавить окна", "Правила DKP", "Как получить DKP"]
+        assert keyboard_texts(notices[0]) == ["Мой DKP", "Внести учеников", "Мои окна", "Правила DKP", "Как получить DKP"]
         sent = len(replacement.session.sent)
         await notifier.flush()
         assert len(replacement.session.sent) == sent
@@ -401,7 +401,7 @@ async def test_delayed_decision_notification_menu_uses_current_binding(registrat
         assert notices == []
         return
     assert len(notices) == 1
-    expected = ["Мой DKP", "Внести учеников", "Добавить окна", "Правила DKP", "Как получить DKP"]
+    expected = ["Мой DKP", "Внести учеников", "Мои окна", "Правила DKP", "Как получить DKP"]
     assert keyboard_texts(notices[0]) == expected
 
 

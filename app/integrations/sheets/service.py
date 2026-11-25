@@ -30,7 +30,7 @@ from .models import (
     SheetsUnavailable,
 )
 from .transport import GoogleSheetsTransport, SheetsTransport
-from .windows import WindowRegistrationResult, register_windows
+from .windows import WindowList, WindowRegistrationResult, get_windows, register_windows, remove_window
 
 QUEUE_TITLE = "КРП Очередь"
 QUEUE_HEADERS = (
@@ -184,6 +184,14 @@ class GoogleSheetsService:
         """Caller holds windows-sheet.lock; registration preserves existing owner metadata."""
         async with self._write_lock:
             return await register_windows(self, main_character, nicknames)
+
+    async def get_windows(self, main_character: str) -> WindowList:
+        return await get_windows(self, main_character)
+
+    async def remove_window(self, main_character: str, nickname: str, expected_revision: str) -> bool:
+        """Caller holds windows-sheet.lock across processes, shared with registrations."""
+        async with self._write_lock:
+            return await remove_window(self, main_character, nickname, expected_revision)
 
     async def get_active_period(self) -> Period:
         return await self._resolve_period(self.active_sheet)

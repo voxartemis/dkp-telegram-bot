@@ -18,7 +18,7 @@ ACTIONS = (
     MenuAction("Мой DKP", "dkp"),
     MenuAction("Участники", "admin", requires_binding=None, requires_admin=True),
     MenuAction("Внести учеников", "dkp"),
-    MenuAction("Добавить окна", "dkp"),
+    MenuAction("Мои окна", "dkp"),
     MenuAction("Правила DKP", "dkp"),
     MenuAction("Как получить DKP", "dkp"),
 )

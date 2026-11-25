@@ -183,7 +183,7 @@ async def test_binding_persists_while_monthly_eligibility_changes(harness):
     await harness.repository.bind("123", "TokyoDance")
     harness.sheets.period = Period("Декабрь 2026", date(2026, 12, 1), date(2027, 1, 1), ("OtherMain",))
     await harness.send("/start")
-    assert keyboard_texts(harness.session.sent[-1]) == ["Мой DKP", "Внести учеников", "Добавить окна", "Правила DKP", "Как получить DKP"]
+    assert keyboard_texts(harness.session.sent[-1]) == ["Мой DKP", "Внести учеников", "Мои окна", "Правила DKP", "Как получить DKP"]
     await harness.send("Внести учеников")
     assert harness.session.texts[-1] == "Вы не участвуете в распределении DKP текущего месяца."
     assert (await harness.repository.get_user(123)).active
@@ -195,7 +195,7 @@ async def test_start_displays_active_main_without_monthly_or_sheet_dependency(ha
     harness.sheets.unavailable_once = True
     await harness.send("/start")
     assert harness.session.texts[-1] == "BlackWood Bot\nВаша основа: TokyoDance\nВыберите действие."
-    assert keyboard_texts(harness.session.sent[-1]) == ["Мой DKP", "Внести учеников", "Добавить окна", "Правила DKP", "Как получить DKP"]
+    assert keyboard_texts(harness.session.sent[-1]) == ["Мой DKP", "Внести учеников", "Мои окна", "Правила DKP", "Как получить DKP"]
     assert harness.sheets.unavailable_once
     await harness.repository.unbind("123")
     await harness.send("/start")
@@ -215,7 +215,7 @@ async def test_idle_text_recovers_menu_and_explains_start_without_reading_sheets
     harness.sheets.unavailable_once = True
     await harness.send("Где кнопки?")
     assert "/start" in harness.session.texts[-1]
-    expected = ["Мой DKP", "Внести учеников", "Добавить окна", "Правила DKP", "Как получить DKP"] if bound else ["Регистрация"]
+    expected = ["Мой DKP", "Внести учеников", "Мои окна", "Правила DKP", "Как получить DKP"] if bound else ["Регистрация"]
     assert keyboard_texts(harness.session.sent[-1]) == expected
     assert harness.sheets.unavailable_once
     assert await harness.state() is None
@@ -230,7 +230,7 @@ async def test_info_is_available_to_bound_player_outside_roster_without_sheets(h
     response = harness.session.sent[-1]
     assert response.parse_mode == "HTML"
     assert fragment in response.text
-    assert keyboard_texts(response) == ["Мой DKP", "Внести учеников", "Добавить окна", "Правила DKP", "Как получить DKP"]
+    assert keyboard_texts(response) == ["Мой DKP", "Внести учеников", "Мои окна", "Правила DKP", "Как получить DKP"]
     assert harness.sheets.unavailable_once
     assert harness.sheets.period_reads == 0
     assert harness.sheets.balance_reads == []
@@ -478,7 +478,7 @@ async def test_album_and_followup_images_finalize_only_on_done(harness):
     assert [item.media_group_id for item in submissions[0].images] == ["album-42", "album-42", None]
     assert all(student.status == "pending" for student in submissions[0].students)
     assert "принята. Заявка будет рассмотрена в течение суток." in harness.session.texts[-1]
-    assert keyboard_texts(harness.session.sent[-1]) == ["Мой DKP", "Внести учеников", "Добавить окна", "Правила DKP", "Как получить DKP"]
+    assert keyboard_texts(harness.session.sent[-1]) == ["Мой DKP", "Внести учеников", "Мои окна", "Правила DKP", "Как получить DKP"]
     assert await harness.state() is None
 
 
@@ -502,7 +502,7 @@ async def test_cancel_does_not_reserve_students(harness, cancel, unbind_during_d
     if unbind_during_draft:
         await harness.repository.unbind("123")
     await harness.send(cancel)
-    expected = ["Регистрация"] if unbind_during_draft else ["Мой DKP", "Внести учеников", "Добавить окна", "Правила DKP", "Как получить DKP"]
+    expected = ["Регистрация"] if unbind_during_draft else ["Мой DKP", "Внести учеников", "Мои окна", "Правила DKP", "Как получить DKP"]
     assert keyboard_texts(harness.session.sent[-1]) == expected
     assert await harness.state() is None
     assert await harness.data() == {}
@@ -568,7 +568,7 @@ async def test_balance_is_read_from_sheet_each_time(harness, command):
         "КМы: 300\nУченики: 40\nГерой: 0\nПрочее: 0\nВсего: 340\n\n"
         "Предварительная выплата по DKP в конце месяца: 1 234 000 000 аден"
     )
-    assert keyboard_texts(harness.session.sent[-1]) == ["Мой DKP", "Внести учеников", "Добавить окна", "Правила DKP", "Как получить DKP"]
+    assert keyboard_texts(harness.session.sent[-1]) == ["Мой DKP", "Внести учеников", "Мои окна", "Правила DKP", "Как получить DKP"]
     assert harness.sheets.period_reads == 1
     assert harness.sheets.balance_reads == [("TokyoDance", harness.sheets.period)]
     harness.sheets.balance_total = Decimal(350)
@@ -602,7 +602,7 @@ async def test_ineligible_profile_shows_period_without_invented_balance(harness)
     harness.sheets.period = Period("Декабрь 2026", date(2026, 12, 1), date(2027, 1, 1), ("OtherMain",))
     await harness.send("Мой DKP")
     assert harness.session.texts[-1] == "TokyoDance\nПериод: Декабрь 2026\nУчастие: ❌ не участвует"
-    assert keyboard_texts(harness.session.sent[-1]) == ["Мой DKP", "Внести учеников", "Добавить окна", "Правила DKP", "Как получить DKP"]
+    assert keyboard_texts(harness.session.sent[-1]) == ["Мой DKP", "Внести учеников", "Мои окна", "Правила DKP", "Как получить DKP"]
     assert harness.sheets.period_reads == 1
     assert harness.sheets.balance_reads == []
     assert (await harness.repository.get_user(123)).active

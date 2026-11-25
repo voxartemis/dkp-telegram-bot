@@ -26,6 +26,7 @@ class WindowTransport:
         self.omit_trailing_blanks = False
         self.partial_write_once = 0
         self.requests = []
+        self.mutate_after_failure = None
 
     async def request(self, method, path, *, params=None, json=None):
         self.requests.append((method, path, copy.deepcopy(params)))
@@ -68,6 +69,8 @@ class WindowTransport:
             assert json["valueInputOption"] == "RAW"
             if self.fail_before:
                 self.fail_before -= 1
+                if self.mutate_after_failure:
+                    self.mutate_after_failure(self.rows)
                 raise SheetsUnavailable("simulated request did not apply")
             touched_rows = set()
             for index, update in enumerate(json["data"], 1):
@@ -87,6 +90,8 @@ class WindowTransport:
             assert len(touched_rows) == 1
             if self.lose_response:
                 self.lose_response -= 1
+                if self.mutate_after_failure:
+                    self.mutate_after_failure(self.rows)
                 raise SheetsUnavailable("simulated applied write lost its response")
             return {"totalUpdatedCells": 1}
         raise AssertionError((method, path, params, json))
@@ -374,3 +379,205 @@ async def test_parallel_new_owners_use_different_empty_rows(windows):
     assert first.added == ["NewOne"] and second.added == ["NewTwo"]
     assert transport.rows[3] == ["NewMainOne", "", "", "NewOne", "Активен"]
     assert transport.rows[4] == ["NewMainTwo", "", "", "NewTwo", "Активен"]
+
+
+async def test_list_windows_is_read_only_unicode_deduplicated_and_preserves_first_spelling(windows):
+    service, transport = windows
+    transport.rows[1][3] = " Eline ,ｅｌｉｎｅ\nStraße\r\nSTRASSE\nАквитанка,,"
+    listing = await service.get_windows("ＴＯＫＹＯＤＡＮＣＥ")
+    assert listing.main_character == "TokyoDance"
+    assert listing.windows == ["Eline", "Straße", "Аквитанка"]
+    assert listing.revision
+    assert transport.writes == []
+
+
+async def test_missing_or_empty_owner_has_valid_stable_empty_list(windows):
+    service, transport = windows
+    before = copy.deepcopy(transport.rows)
+    listing = await service.get_windows("MissingMain")
+    assert listing.main_character == "MissingMain"
+    assert listing.windows == [] and listing.revision
+    assert (await service.get_windows("MISSINGMAIN")).revision == listing.revision
+    assert not await service.remove_window("MissingMain", "Eline", "stale")
+    assert transport.rows == before and not transport.writes
+    transport.rows.append(["MissingMain", "", False, "", "Активен", ""])
+    assert (await service.get_windows("MissingMain")).revision == listing.revision
+
+
+async def test_revision_depends_on_raw_windows_and_owner_but_not_coordinates_or_metadata(windows):
+    service, transport = windows
+    initial = await service.get_windows("TokyoDance")
+    transport.rows[1][1] = "AnotherCP"
+    transport.rows[1], transport.rows[2] = transport.rows[2], transport.rows[1]
+    assert (await service.get_windows("tokyodance")).revision == initial.revision
+    transport.rows[2][3] = transport.rows[2][3].replace("\n", ",")
+    changed = await service.get_windows("TokyoDance")
+    assert changed.windows == initial.windows and changed.revision != initial.revision
+    transport.rows[1][3] = transport.rows[2][3]
+    assert (await service.get_windows("OtherMain")).revision != changed.revision
+
+
+async def test_remove_all_normalized_variants_only_from_bound_owner_d(windows):
+    service, transport = windows
+    transport.rows[1][3] = "Eline, Straße\nｅｌｉｎｅ\r\n=Literal\nАквитанка"
+    transport.rows[2][3] += ", Eline"
+    before = copy.deepcopy(transport.rows)
+    listing = await service.get_windows("TokyoDance")
+    assert await service.remove_window("tokyodance", "ＥＬＩＮＥ", listing.revision)
+    before[1][3] = "Straße\n=Literal\nАквитанка"
+    assert transport.rows == before
+    assert transport.writes == [{
+        "valueInputOption": "RAW",
+        "data": [{"range": "'Окна'!D2", "values": [[before[1][3]]]}],
+    }]
+
+
+async def test_remove_last_window_preserves_owner_and_metadata(windows):
+    service, transport = windows
+    transport.rows[1][3] = "Eline"
+    before = copy.deepcopy(transport.rows)
+    listing = await service.get_windows("TokyoDance")
+    assert await service.remove_window("TokyoDance", "Eline", listing.revision)
+    before[1][3] = ""
+    assert transport.rows == before
+    assert (await service.get_windows("TokyoDance")).windows == []
+    assert not await service.remove_window("TokyoDance", "ELINE", listing.revision)
+    assert len(transport.writes) == 1
+
+
+async def test_removing_another_owners_window_is_a_read_only_noop(windows):
+    service, transport = windows
+    before = copy.deepcopy(transport.rows)
+    assert not await service.remove_window("TokyoDance", "OtherWindow", "stale")
+    assert transport.rows == before and not transport.writes
+
+
+async def test_remove_stale_list_does_not_overwrite_new_windows(windows):
+    service, transport = windows
+    listing = await service.get_windows("TokyoDance")
+    transport.rows[1][3] += "\nFreshWindow"
+    before = copy.deepcopy(transport.rows)
+    with pytest.raises(ValueError, match="Список окон изменился"):
+        await service.remove_window("TokyoDance", "Eline", listing.revision)
+    assert transport.rows == before and not transport.writes
+
+
+@pytest.mark.parametrize("operation", ["list", "remove"])
+@pytest.mark.parametrize("ambiguity", ["formula", "duplicate"])
+async def test_list_and_remove_refuse_formula_or_duplicate_owner(windows, operation, ambiguity):
+    service, transport = windows
+    listing = await service.get_windows("TokyoDance")
+    if ambiguity == "formula":
+        transport.formulas[(2, 3)] = '=JOIN(CHAR(10);"Eline";"Lune")'
+    else:
+        transport.rows.append(["ＴＯＫＹＯＤＡＮＣＥ", "", False, "", "", ""])
+    before = copy.deepcopy(transport.rows)
+    with pytest.raises(SheetsConfigurationError):
+        if operation == "list":
+            await service.get_windows("TokyoDance")
+        else:
+            await service.remove_window("TokyoDance", "Eline", listing.revision)
+    assert transport.rows == before and not transport.writes
+
+
+async def test_remove_finds_owner_by_name_after_rows_move(windows):
+    service, transport = windows
+    listing = await service.get_windows("TokyoDance")
+    transport.rows[1], transport.rows[2] = transport.rows[2], transport.rows[1]
+    before = copy.deepcopy(transport.rows)
+    assert await service.remove_window("TokyoDance", "Eline", listing.revision)
+    before[2][3] = "Lune\nCharlotte\nАквитанка"
+    assert transport.rows == before
+    assert transport.writes[0]["data"][0]["range"] == "'Окна'!D3"
+
+
+@pytest.mark.parametrize("last_window", [False, True])
+async def test_remove_lost_response_after_commit_uses_entered_values_and_does_not_write_twice(windows, last_window):
+    service, transport = windows
+    if last_window:
+        transport.rows[1][3] = "Eline"
+    listing = await service.get_windows("TokyoDance")
+    transport.lose_response = 1
+    transport.stale_effective_after_write = True
+    assert await service.remove_window("TokyoDance", "Eline", listing.revision)
+    assert len(transport.writes) == 1
+    assert "Eline" not in (await service.get_windows("TokyoDance")).windows
+
+
+@pytest.mark.parametrize("applied", [False, True])
+async def test_remove_ambiguous_response_relocates_owner_before_reconciliation_or_retry(windows, applied):
+    service, transport = windows
+    listing = await service.get_windows("TokyoDance")
+    before = copy.deepcopy(transport.rows)
+    transport.lose_response = int(applied)
+    transport.fail_before = int(not applied)
+    transport.mutate_after_failure = lambda rows: rows.__setitem__(slice(1, 3), [rows[2], rows[1]])
+    assert await service.remove_window("TokyoDance", "Eline", listing.revision)
+    before[1][3] = "Lune\nCharlotte\nАквитанка"
+    before[1], before[2] = before[2], before[1]
+    assert transport.rows == before
+    assert len(transport.writes) == (1 if applied else 2)
+    if not applied:
+        assert transport.writes[-1]["data"][0]["range"] == "'Окна'!D3"
+
+
+async def test_remove_lost_response_before_commit_rejects_concurrent_edit(windows):
+    service, transport = windows
+    listing = await service.get_windows("TokyoDance")
+    transport.fail_before = 1
+    transport.mutate_after_failure = lambda rows: rows[1].__setitem__(3, rows[1][3] + "\nFreshWindow")
+    before = copy.deepcopy(transport.rows)
+    before[1][3] += "\nFreshWindow"
+    with pytest.raises(ValueError, match="Список окон изменился"):
+        await service.remove_window("TokyoDance", "Eline", listing.revision)
+    assert transport.rows == before and len(transport.writes) == 1
+
+
+async def test_remove_lost_response_after_commit_preserves_later_concurrent_add(windows):
+    service, transport = windows
+    listing = await service.get_windows("TokyoDance")
+    transport.lose_response = 1
+    transport.mutate_after_failure = lambda rows: rows[1].__setitem__(3, rows[1][3] + "\nFreshWindow")
+    assert await service.remove_window("TokyoDance", "Eline", listing.revision)
+    assert transport.rows[1][3] == "Lune\nCharlotte\nАквитанка\nFreshWindow"
+    assert len(transport.writes) == 1
+
+
+async def test_remove_persistent_write_failure_is_retryable_and_leaves_table_intact(windows):
+    service, transport = windows
+    listing = await service.get_windows("TokyoDance")
+    before = copy.deepcopy(transport.rows)
+    transport.fail_before = 2
+    with pytest.raises(SheetsUnavailable):
+        await service.remove_window("TokyoDance", "Eline", listing.revision)
+    assert transport.rows == before and len(transport.writes) == 2
+
+
+async def test_parallel_add_and_remove_share_lock_and_reject_stale_deletion(windows):
+    service, transport = windows
+    listing = await service.get_windows("TokyoDance")
+    added, removed = await asyncio.gather(
+        service.register_windows("TokyoDance", ["FreshWindow"]),
+        service.remove_window("TokyoDance", "Eline", listing.revision),
+        return_exceptions=True,
+    )
+    assert added.added == ["FreshWindow"]
+    assert isinstance(removed, ValueError)
+    assert transport.rows[1][3] == "Eline\nLune\nCharlotte\nАквитанка\nFreshWindow"
+    assert len(transport.writes) == 1
+
+
+async def test_missing_later_grid_page_is_not_treated_as_empty_owner(windows):
+    service, transport = windows
+    transport.rows.extend([[] for _ in range(1002 - len(transport.rows))])
+    request = transport.request
+
+    async def incomplete_request(method, path, *, params=None, json=None):
+        if params and params.get("ranges") == "'Окна'!A1001:H1002":
+            return {"sheets": [{}]}
+        return await request(method, path, params=params, json=json)
+
+    transport.request = incomplete_request
+    with pytest.raises(SheetsConfigurationError, match="неполные данные"):
+        await service.get_windows("MissingMain")
+    assert not transport.writes

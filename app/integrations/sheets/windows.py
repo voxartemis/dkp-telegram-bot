@@ -6,6 +6,8 @@ windows-sheet.lock across processes; GoogleSheetsService serializes locally.
 Google Sheets has no compare-and-swap against simultaneous manual edits.
 """
 
+import hashlib
+import json
 import re
 from dataclasses import dataclass
 
@@ -22,6 +24,13 @@ class WindowRegistrationResult:
     added: list[str]
     already_registered: list[str]
     conflicts: dict[str, str]
+
+
+@dataclass(frozen=True)
+class WindowList:
+    main_character: str
+    windows: list[str]
+    revision: str
 
 
 @dataclass(frozen=True)
@@ -89,8 +98,13 @@ async def _snapshot(service) -> _WindowSnapshot:
                 "fields": "sheets(data(startRow,startColumn,rowData(values(userEnteredValue,effectiveValue))))",
             },
         )
+        sheets = response.get("sheets", [])
+        if len(sheets) != 1 or len(sheets[0].get("data", [])) != 1:
+            raise SheetsConfigurationError("Google Sheets вернул неполные данные листа «Окна».")
+        if sheets[0]["data"][0].get("startRow", 0) != first - 1:
+            raise SheetsConfigurationError("Google Sheets вернул неверный диапазон листа «Окна».")
         returned = set()
-        for sheet in response.get("sheets", []):
+        for sheet in sheets:
             for block in sheet.get("data", []):
                 if block.get("startColumn", 0) != 0:
                     raise SheetsConfigurationError("Google Sheets вернул неверный диапазон листа «Окна».")
@@ -129,15 +143,73 @@ async def _snapshot(service) -> _WindowSnapshot:
     return _WindowSnapshot(result, sorted(empty_rows))
 
 
-def _plan(snapshot: _WindowSnapshot, main_character: str, nicknames: list[str]):
-    rows = snapshot.rows
+def _find_owner(snapshot: _WindowSnapshot, main_character: str) -> _WindowRow | None:
     owner_key = normalize_nickname(main_character)
-    matching = [row for row in rows if normalize_nickname(row.main) == owner_key]
+    matching = [row for row in snapshot.rows if normalize_nickname(row.main) == owner_key]
     if len(matching) > 1:
         raise SheetsConfigurationError("В листе «Окна» несколько строк одной основы. Обратитесь к КЛ.")
     owner = matching[0] if matching else None
     if owner and owner.has_formula:
-        raise SheetsConfigurationError("Ячейка окон содержит формулу. Для добавления окон обратитесь к КЛ.")
+        raise SheetsConfigurationError("Ячейка окон содержит формулу. Для работы с окнами обратитесь к КЛ.")
+    return owner
+
+
+def _revision(main_character: str, owner: _WindowRow | None) -> str:
+    # Rows can move after a manual sort. Identity and stale-view detection use
+    # the bound owner and the actual input cell, never its current coordinates.
+    value = [normalize_nickname(main_character), owner.windows if owner else ""]
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+async def get_windows(service, main_character: str) -> WindowList:
+    main_character = main_character.strip()
+    owner = _find_owner(await _snapshot(service), main_character)
+    names = {}
+    for name in _names(owner.windows if owner else ""):
+        names.setdefault(normalize_nickname(name), name)
+    return WindowList(owner.main if owner else main_character, list(names.values()),
+                      _revision(main_character, owner))
+
+
+async def remove_window(service, main_character: str, nickname: str, expected_revision: str) -> bool:
+    """Remove one owned name after re-reading Sheets under the caller's write locks."""
+    main_character = main_character.strip()
+    key = normalize_nickname(nickname)
+    owner = _find_owner(await _snapshot(service), main_character)
+    for attempt in range(2):
+        names = _names(owner.windows if owner else "")
+        remaining = [name for name in names if normalize_nickname(name) != key]
+        if len(remaining) == len(names):
+            # Includes a missing owner; do not create or erase any row for a
+            # repeated callback whose requested name is already gone.
+            return attempt > 0
+        if _revision(main_character, owner) != expected_revision:
+            raise ValueError("Список окон изменился. Откройте «Мои окна» заново и повторите удаление.")
+        assert owner is not None
+        try:
+            await service._batch_write([
+                {"range": f"'{WINDOWS_TITLE}'!D{owner.number}", "values": [["\n".join(remaining)]]},
+            ])
+        except SheetsUnavailable:
+            # The request may have applied. Re-locate the owner before deciding
+            # whether to retry; stale coordinates could now belong to a player
+            # whose row moved during manual sorting.
+            owner = _find_owner(await _snapshot(service), main_character)
+            if not any(normalize_nickname(name) == key for name in _names(owner.windows if owner else "")):
+                return True
+            if _revision(main_character, owner) != expected_revision:
+                raise ValueError("Список окон изменился. Откройте «Мои окна» заново и повторите удаление.")
+            if attempt == 1:
+                raise
+        else:
+            return True
+    raise AssertionError("Unreachable window removal retry state")
+
+
+def _plan(snapshot: _WindowSnapshot, main_character: str, nicknames: list[str]):
+    rows = snapshot.rows
+    owner_key = normalize_nickname(main_character)
+    owner = _find_owner(snapshot, main_character)
     mains = {normalize_nickname(row.main): row.main for row in rows}
     mains.setdefault(owner_key, main_character)
     occupied: dict[str, list[str]] = {}

@@ -114,7 +114,7 @@ async def test_multiple_windows_are_directly_registered_with_normalized_dedup(wi
     assert "Уже были добавлены: ExistingWindow" in response.text
     assert "TakenWindow → OtherMain" in response.text
     assert response.parse_mode is None
-    assert "Добавить окна" in keyboard_texts(response)
+    assert "Мои окна" in keyboard_texts(response)
     assert await windows.state() is None
     assert windows.sheets.period_reads == 0
     notifications = await window_notifications(windows)

@@ -103,7 +103,7 @@ def build_registration_router(service, settings) -> Router:
 
     @router.message(RegistrationForm.main, F.text, ~F.text.startswith("/"))
     async def receive_main(message: Message, state: FSMContext):
-        if message.text in {"Внести учеников", "Мой DKP", "Посмотреть DKP", "Добавить окна",
+        if message.text in {"Внести учеников", "Мой DKP", "Посмотреть DKP", "Добавить окна", "Мои окна",
                             "Правила DKP", "Как получить DKP", "Участники", "Готово"}:
             await message.answer("Напишите ник своей основы или нажмите «Отмена».")
             return

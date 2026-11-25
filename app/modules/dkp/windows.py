@@ -1,6 +1,9 @@
 """Register a player's windows in the existing clan roster, without DKP writes."""
 
 import asyncio
+import hashlib
+import hmac
+import json
 from contextlib import suppress
 from pathlib import Path
 from uuid import uuid4
@@ -31,6 +34,42 @@ class WindowsService:
         self._lock = asyncio.Lock()
         self._file_lock = FileLock(str(Path(data_dir) / "windows-sheet.lock"))
         self.admin_ids = tuple(dict.fromkeys(admin_ids))
+
+    @staticmethod
+    def binding_token(user) -> str:
+        value = json.dumps([user.id, user.main_character, user.active, user.updated_at.isoformat()],
+                           ensure_ascii=False, separators=(",", ":"))
+        return hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
+
+    async def list_owned(self, telegram_id: int):
+        user = await self.dkp.registered_user(telegram_id)
+        return user, await self.dkp.sheets.get_windows(user.main_character)
+
+    async def remove_owned(self, telegram_id: int, nickname: str, expected_main: str,
+                           expected_binding_token: str, expected_revision: str) -> bool:
+        async with self._lock:
+            user = await self.dkp.registered_user(telegram_id)
+            if (normalize_nickname(user.main_character) != normalize_nickname(expected_main)
+                    or not isinstance(expected_binding_token, str) or not expected_binding_token.isascii()
+                    or not hmac.compare_digest(self.binding_token(user), expected_binding_token)):
+                raise ValueError("Привязка изменилась. Откройте «Мои окна» заново.")
+            try:
+                self._file_lock.acquire(timeout=0)
+            except Timeout:
+                raise ValueError("Список окон сейчас обновляется. Откройте «Мои окна» чуть позже.") from None
+            try:
+                operation = asyncio.create_task(self.dkp.sheets.remove_window(
+                    user.main_character, nickname, expected_revision))
+                try:
+                    return await asyncio.shield(operation)
+                except asyncio.CancelledError:
+                    # A cancelled request must not release the shared write lock
+                    # while Sheets may still be committing the cell update.
+                    with suppress(Exception):
+                        await operation
+                    raise
+            finally:
+                self._file_lock.release()
 
     async def _register_and_notify(self, user, nicknames):
         result = await self.dkp.sheets.register_windows(user.main_character, nicknames)
