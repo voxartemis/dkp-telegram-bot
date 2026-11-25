@@ -6,7 +6,7 @@ from aiogram.types import Message
 
 from app.db.repository import RepositoryError
 from app.integrations.sheets import SheetsError
-from app.telegram.mentions import bot_is_mentioned
+from app.telegram.mentions import DKP_COMMAND_ALIASES, bot_has_mention_command
 from app.telegram.menu import main_menu_for
 from app.telegram.transport import answer_in_context
 
@@ -25,7 +25,7 @@ class PrivateUserMiddleware(BaseMiddleware):
         if not private and event.chat.type not in {"group", "supergroup"}:
             return
         try:
-            if not private and not await bot_is_mentioned(event, data["bot"]):
+            if not private and not await bot_has_mention_command(event, data["bot"], DKP_COMMAND_ALIASES):
                 words = (event.text or "").split(maxsplit=1)
                 command = words[0] if words else ""
                 if command == "/start" or command.startswith("/start@"):

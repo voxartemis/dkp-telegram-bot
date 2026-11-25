@@ -9,7 +9,7 @@ from aiogram.types import Message
 from app.modules.dkp.domain import MIN_CONTRIBUTION
 from app.modules.dkp.info import EARNING_TEXT, RULES_TEXT
 from app.modules.dkp.service import DKPOverview
-from app.telegram.mentions import BotMention
+from app.telegram.mentions import DKP_COMMAND_ALIASES, BotMentionCommand
 from app.telegram.menu import cancel_menu, main_menu, main_menu_for, upload_menu
 from app.telegram.transport import answer_in_context, text_chunks
 
@@ -52,7 +52,7 @@ def build_group_router(service) -> Router:
     router = Router(name="dkp_group_mentions")
     router.message.filter(F.chat.type.in_({"group", "supergroup"}))
 
-    @router.message(BotMention())
+    @router.message(BotMentionCommand(DKP_COMMAND_ALIASES))
     async def mentioned_balance(message: Message):
         overview = await service.overview(message.from_user.id)
         await answer_in_context(message, format_group_balance(overview))

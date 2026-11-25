@@ -307,7 +307,7 @@ def mention_entity(text, username="@blackwood_clan_bot"):
 @pytest.mark.parametrize("chat_type,thread_id", [("group", None), ("supergroup", None), ("supergroup", 42)])
 async def test_group_mention_returns_authors_sheet_balance_in_same_chat_and_topic(harness, chat_type, thread_id):
     await harness.repository.bind("123", "TokyoDance")
-    text = "@blackwood_clan_bot сколько у меня DKP?"
+    text = "@blackwood_clan_bot dkp"
     await harness.send(text, entities=[mention_entity(text)], chat_type=chat_type, thread_id=thread_id)
     response = harness.session.sent[-1]
     assert isinstance(response, SendMessage)
@@ -324,16 +324,62 @@ async def test_group_mention_returns_authors_sheet_balance_in_same_chat_and_topi
 
 async def test_group_mentions_handle_utf16_and_case_insensitive_username(harness):
     await harness.repository.bind("123", "TokyoDance")
-    text = "🌲 👋 Привет, @BlackWood_Clan_Bot!"
+    text = "🌲 👋 Привет, @BlackWood_Clan_Bot ДкП"
     await harness.send(text, entities=[mention_entity(text, "@BlackWood_Clan_Bot")], chat_type="supergroup")
     assert "340 DKP" in harness.session.texts[-1]
 
 
+@pytest.mark.parametrize("alias,separator", [
+    ("dkp", " "), ("DKP", "  "), ("DkP", "\t"),
+    ("дкп", " "), ("ДКП", "\n"), ("ДкП", " \n\t"),
+])
+async def test_group_dkp_command_aliases_are_case_insensitive(harness, alias, separator):
+    await harness.repository.bind("123", "TokyoDance")
+    text = f"@blackwood_clan_bot{separator}{alias}"
+    await harness.send(text, entities=[mention_entity(text)], chat_type="supergroup", thread_id=42)
+    assert harness.session.texts == ["TokyoDance:\n\n340 DKP (1 234 000 000 аден)"]
+    assert harness.session.sent[-1].message_thread_id == 42
+    assert harness.sheets.period_reads == 1
+
+
+@pytest.mark.parametrize("player_state", ["unbound", "bound", "sheets_unavailable"])
+async def test_bare_group_tag_is_silent_before_identity_or_sheet_access(harness, monkeypatch, player_state):
+    if player_state != "unbound":
+        await harness.repository.bind("123", "TokyoDance")
+    harness.sheets.unavailable_once = player_state == "sheets_unavailable"
+    observed = []
+
+    async def unexpected_observation(*args):
+        observed.append(args)
+        raise AssertionError("Ignored group tags must not touch user state")
+
+    monkeypatch.setattr(harness.repository, "observe_user", unexpected_observation)
+    text = "@blackwood_clan_bot"
+    await harness.send(text, entities=[mention_entity(text)], chat_type="supergroup", thread_id=42)
+    assert harness.session.sent == []
+    assert observed == []
+    assert harness.sheets.period_reads == 0
+    assert harness.sheets.balance_reads == []
+    assert harness.sheets.unavailable_once == (player_state == "sheets_unavailable")
+
+
 @pytest.mark.parametrize("text,entity_username", [
-    ("@another_bot", "@another_bot"),
-    ("@blackwood_clan_bot_extra", "@blackwood_clan_bot_extra"),
+    ("@another_bot dkp", "@another_bot"),
+    ("@blackwood_clan_bot_extra dkp", "@blackwood_clan_bot_extra"),
     ("BlackWood", None),
     ("@blackwood_clan_bot", None),
+    ("@blackwood_clan_bot dkp", None),
+    ("@blackwood_clan_bot", "@blackwood_clan_bot"),
+    ("@blackwood_clan_bot   ", "@blackwood_clan_bot"),
+    ("@blackwood_clan_bot сколько у меня DKP?", "@blackwood_clan_bot"),
+    ("dkp @blackwood_clan_bot", "@blackwood_clan_bot"),
+    ("@blackwood_clan_bot test dkp", "@blackwood_clan_bot"),
+    ("@blackwood_clan_bot dkp123", "@blackwood_clan_bot"),
+    ("@blackwood_clan_bot дкп123", "@blackwood_clan_bot"),
+    ("@blackwood_clan_bot /dkp", "@blackwood_clan_bot"),
+    ("@blackwood_clan_bot dkp?", "@blackwood_clan_bot"),
+    ("@blackwood_clan_bot: dkp", "@blackwood_clan_bot"),
+    ("@blackwood_clan_botdkp", "@blackwood_clan_bot"),
     ("Мой DKP", None),
     ("Внести учеников", None),
     ("Правила DKP", None),
@@ -347,15 +393,17 @@ async def test_unaddressed_group_messages_are_ignored(harness, text, entity_user
     assert harness.session.texts == []
     assert await harness.repository.get_user(123) is None
     assert await harness.state() is None
+    assert harness.sheets.period_reads == 0
+    assert harness.sheets.balance_reads == []
 
 
 async def test_group_text_mention_matches_bot_id_and_caption_mention_is_supported(harness):
     await harness.repository.bind("123", "TokyoDance")
     bot_user = User(id=harness.bot.id, is_bot=True, first_name="BlackWood")
-    entity = MessageEntity(type="text_mention", offset=0, length=8, user=bot_user)
-    await harness.send("BlackWood", entities=[entity], chat_type="supergroup", thread_id=42)
+    entity = MessageEntity(type="text_mention", offset=0, length=9, user=bot_user)
+    await harness.send("BlackWood dkp", entities=[entity], chat_type="supergroup", thread_id=42)
     assert "340 DKP" in harness.session.texts[-1]
-    caption = "Сколько DKP? @blackwood_clan_bot"
+    caption = "🌲 @blackwood_clan_bot ДКП"
     await harness.send(photo="group-image", caption=caption, caption_entities=[mention_entity(caption)],
                        chat_type="supergroup", thread_id=42)
     assert len(harness.session.texts) == 2
@@ -366,7 +414,7 @@ async def test_group_text_mention_matches_bot_id_and_caption_mention_is_supporte
 async def test_group_text_mention_of_other_user_does_not_expose_balance(harness):
     other_user = User(id=777, is_bot=False, first_name="Other")
     entity = MessageEntity(type="text_mention", offset=0, length=5, user=other_user)
-    await harness.send("Other", entities=[entity], chat_type="supergroup")
+    await harness.send("Other dkp", entities=[entity], chat_type="supergroup")
     assert harness.session.texts == []
     assert await harness.repository.get_user(123) is None
 
@@ -383,7 +431,7 @@ async def test_group_errors_reply_in_same_topic_without_private_draft_language(h
         async def broken_period():
             raise RuntimeError("internal-only diagnostic")
         harness.sheets.get_active_period = broken_period
-    text = "@blackwood_clan_bot"
+    text = "@blackwood_clan_bot dkp"
     await harness.send(text, entities=[mention_entity(text)], chat_type="supergroup", thread_id=42)
     response = harness.session.sent[-1]
     assert response.chat_id == -100123 and response.message_thread_id == 42
@@ -409,7 +457,7 @@ async def test_group_errors_reply_in_same_topic_without_private_draft_language(h
 @pytest.mark.parametrize("anonymous,is_bot", [(True, False), (False, True)])
 async def test_anonymous_and_bot_group_senders_are_not_attributed_to_a_player(harness, anonymous, is_bot):
     await harness.repository.bind("123", "TokyoDance")
-    text = "@blackwood_clan_bot"
+    text = "@blackwood_clan_bot dkp"
     sender_chat = Chat(id=-100123, type="supergroup", title="Clan") if anonymous else None
     await harness.send(text, entities=[mention_entity(text)], chat_type="supergroup", thread_id=42,
                        sender_chat=sender_chat, is_bot=is_bot)
@@ -418,7 +466,7 @@ async def test_anonymous_and_bot_group_senders_are_not_attributed_to_a_player(ha
 
 async def test_group_mentions_cannot_execute_admin_mutations(harness):
     await harness.repository.bind("999", "TokyoDance")
-    text = "/bind 456 OtherMain @blackwood_clan_bot"
+    text = "/bind 456 OtherMain @blackwood_clan_bot dkp"
     entities = [MessageEntity(type="bot_command", offset=0, length=5), mention_entity(text)]
     await harness.send(text, entities=entities, user_id=999, chat_type="supergroup", thread_id=42)
     assert await harness.repository.get_user(456) is None
@@ -431,7 +479,7 @@ async def test_group_mention_uses_sender_identity_not_replied_to_player(harness)
     await harness.repository.bind("456", "OtherMain")
     quoted = Message(message_id=99, date=datetime.now(UTC), chat=Chat(id=-100123, type="supergroup"),
                      from_user=User(id=456, is_bot=False, first_name="Other"), text="Чужой запрос")
-    text = "@blackwood_clan_bot OtherMain"
+    text = "@blackwood_clan_bot dkp OtherMain"
     await harness.send(text, entities=[mention_entity(text)], chat_type="supergroup", reply_to_message=quoted)
     assert harness.session.texts[-1].startswith("TokyoDance")
     assert "OtherMain" not in harness.session.texts[-1]
@@ -441,7 +489,7 @@ async def test_group_mentions_leave_private_submission_fsm_intact(harness):
     await harness.start_upload("PrivateStudent")
     await harness.send(photo="private-roster")
     private_state, private_data = await harness.state(), await harness.data()
-    text = "@blackwood_clan_bot"
+    text = "@blackwood_clan_bot dkp"
     await harness.send(text, entities=[mention_entity(text)], chat_type="supergroup", thread_id=42)
     assert "340 DKP" in harness.session.texts[-1]
     assert await harness.state() == private_state
@@ -592,7 +640,7 @@ async def test_profile_separates_hero_and_other_and_keeps_total_from_sheet(harne
     )
     assert "Ручное" not in harness.session.texts[-1]
     assert "Олимп:" not in harness.session.texts[-1]
-    text = "@blackwood_clan_bot"
+    text = "@blackwood_clan_bot dkp"
     await harness.send(text, entities=[mention_entity(text)], chat_type="supergroup", thread_id=42)
     assert harness.session.texts[-1] == "TokyoDance:\n\n999 DKP (1 234 000 000 аден)"
 
@@ -628,7 +676,7 @@ async def test_profile_and_group_distinguish_missing_and_zero_payout(harness, pa
         assert "выплата" not in harness.session.texts[-1]
     else:
         assert harness.session.texts[-1].endswith("Предварительная выплата по DKP в конце месяца: 0 аден")
-    text = "@blackwood_clan_bot"
+    text = "@blackwood_clan_bot dkp"
     await harness.send(text, entities=[mention_entity(text)], chat_type="supergroup", thread_id=42)
     suffix = "" if payout is None else " (0 аден)"
     assert harness.session.texts[-1] == f"TokyoDance:\n\n340 DKP{suffix}"
