@@ -170,7 +170,7 @@ def build_windows_router(service: WindowsService, *, admin_ids=()) -> Router:
         await state.set_state(WindowsForm.nicknames)
         await message.answer(
             "Напишите ники своих окон через запятую. Можно добавить несколько сразу.\n"
-            "Они будут сразу записаны в таблицу за вашей основой. Уже добавленные ники будут пропущены.",
+            "Окна должны быть 110-го уровня или выше. Уже добавленные ники будут пропущены.",
             reply_markup=cancel_menu(),
         )
 
