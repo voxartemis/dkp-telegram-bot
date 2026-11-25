@@ -111,7 +111,7 @@ async def test_multiple_windows_are_directly_registered_with_normalized_dedup(wi
     assert windows.sheets.windows["takenwindow"] == "OtherMain"
     response = windows.session.sent[-1]
     assert "Окна добавлены: NewWindow" in response.text
-    assert "Уже были добавлены: ExistingWindow" in response.text
+    assert "❌ Это окно уже добавлено: ExistingWindow" in response.text
     assert "TakenWindow → OtherMain" in response.text
     assert response.parse_mode is None
     assert "Мои окна" in keyboard_texts(response)
@@ -209,7 +209,7 @@ async def test_response_failure_keeps_form_and_retry_does_not_duplicate_windows(
     first_notifications = await window_notifications(windows)
     assert len(first_notifications) == 1
     await windows.send("NewWindow")
-    assert "Уже были добавлены: NewWindow" in windows.session.texts[-1]
+    assert "❌ Это окно уже добавлено: NewWindow" in windows.session.texts[-1]
     assert await windows.state() is None
     assert list(windows.sheets.windows).count("newwindow") == 1
     assert [row.id for row in await window_notifications(windows)] == [row.id for row in first_notifications]

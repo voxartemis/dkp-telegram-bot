@@ -146,7 +146,8 @@ def format_windows_result(result) -> str:
     if result.added:
         lines.append("✅ Окна добавлены: " + ", ".join(result.added))
     if result.already_registered:
-        lines.append("Уже были добавлены: " + ", ".join(result.already_registered))
+        label = "❌ Это окно уже добавлено: " if len(result.already_registered) == 1 else "❌ Эти окна уже добавлены: "
+        lines.append(label + ", ".join(result.already_registered))
     if result.conflicts:
         lines.append("⚠️ Не добавлены — уже указаны в таблице за другой основой или являются основой:")
         lines.extend(f"{nickname} → {owner}" for nickname, owner in result.conflicts.items())
