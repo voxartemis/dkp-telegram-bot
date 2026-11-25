@@ -1,5 +1,4 @@
 import asyncio
-from contextlib import suppress
 
 from aiogram import Bot, Dispatcher
 from aiogram.fsm.storage.memory import SimpleEventIsolation
@@ -20,6 +19,7 @@ from app.telegram.admin import build_admin_router
 from app.telegram.members import build_members_router
 from app.telegram.middleware import PrivateUserMiddleware
 from app.telegram.navigation import configure_navigation
+from app.telegram.notifications import AdminNotificationSender
 from app.telegram.storage import SQLiteFSMStorage
 
 
@@ -42,10 +42,15 @@ async def main():
     dispatcher.include_router(build_members_router(MembersService(repository, settings.telegram_admin_ids)))
     dispatcher.include_router(build_registration_router(registration, settings))
     dispatcher.include_router(build_admin_router(repository, sheets, settings))
-    dispatcher.include_router(build_windows_router(WindowsService(dkp, settings.data_dir),
+    dispatcher.include_router(build_windows_router(WindowsService(dkp, settings.data_dir,
+                                                                 admin_ids=settings.telegram_admin_ids),
                                                    admin_ids=settings.telegram_admin_ids))
     dispatcher.include_router(build_router(dkp, settings))
-    notifications = asyncio.create_task(RegistrationNotifier(registration, bot).run())
+    notifications = [
+        asyncio.create_task(RegistrationNotifier(registration, bot).run()),
+        asyncio.create_task(AdminNotificationSender(repository, bot, settings.telegram_admin_ids,
+                                                     settings.data_dir).run()),
+    ]
     try:
         await configure_navigation(bot)
         # Ordered processing preserves album message order and makes Done a barrier
@@ -53,9 +58,9 @@ async def main():
         await dispatcher.start_polling(bot, allowed_updates=["message", "callback_query"], handle_as_tasks=False,
                                        close_bot_session=False)
     finally:
-        notifications.cancel()
-        with suppress(asyncio.CancelledError):
-            await notifications
+        for task in notifications:
+            task.cancel()
+        await asyncio.gather(*notifications, return_exceptions=True)
         await dispatcher.storage.close()
         await database.dispose()
         await bot.session.close()

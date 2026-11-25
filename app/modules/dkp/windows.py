@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import suppress
 from pathlib import Path
+from uuid import uuid4
 
 from aiogram import F, Router
 from aiogram.filters import Command
@@ -10,7 +11,10 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message
 from filelock import FileLock, Timeout
+from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 
+from app.db.models import Notification
 from app.modules.dkp.domain import normalize_nickname, parse_nicknames
 from app.telegram.menu import ACTIONS, cancel_menu, main_menu_for
 from app.telegram.transport import text_chunks
@@ -21,11 +25,34 @@ class WindowsForm(StatesGroup):
 
 
 class WindowsService:
-    def __init__(self, dkp_service, data_dir: Path):
+    def __init__(self, dkp_service, data_dir: Path, *, admin_ids=()):
         self.dkp = dkp_service
         self.repository = dkp_service.repository
         self._lock = asyncio.Lock()
         self._file_lock = FileLock(str(Path(data_dir) / "windows-sheet.lock"))
+        self.admin_ids = tuple(dict.fromkeys(admin_ids))
+
+    async def _register_and_notify(self, user, nicknames):
+        result = await self.dkp.sheets.register_windows(user.main_character, nicknames)
+        if result.added and self.admin_ids:
+            event_id = uuid4().hex
+            messages = format_windows_admin_messages(user, result.added)
+            # The event ID remains stable when SQLite temporarily rejects a write.
+            for attempt in range(3):
+                try:
+                    async with self.repository.write_session() as session:
+                        for admin_id in self.admin_ids:
+                            for part, message in enumerate(messages):
+                                key = f"windows-added:{event_id}:{admin_id}:{part}"
+                                if not await session.scalar(select(Notification.id).where(Notification.dedupe_key == key)):
+                                    session.add(Notification(kind="windows_added", dedupe_key=key,
+                                                             chat_id=admin_id, text=message))
+                    break
+                except OperationalError:
+                    if attempt == 2:
+                        raise
+                    await asyncio.sleep(2 ** attempt)
+        return result
 
     async def add(self, telegram_id: int, text: str, expected_main: str):
         try:
@@ -44,7 +71,7 @@ class WindowsService:
             try:
                 # Do not release the interprocess lock while a cancelled HTTP
                 # write may still be running in the transport's background thread.
-                operation = asyncio.create_task(self.dkp.sheets.register_windows(user.main_character, nicknames))
+                operation = asyncio.create_task(self._register_and_notify(user, nicknames))
                 try:
                     return await asyncio.shield(operation)
                 except asyncio.CancelledError:
@@ -53,6 +80,26 @@ class WindowsService:
                     raise
             finally:
                 self._file_lock.release()
+
+
+def format_windows_admin_messages(user, added) -> list[str]:
+    identity = (f"@{user.telegram_username} (ID: {user.telegram_user_id})" if user.telegram_username
+                else f"Telegram ID: {user.telegram_user_id}")
+    header = (f"🪟 Добавлены окна\n\nОснова: {user.main_character}\n"
+              f"Игрок: {identity}\nНовых окон: {len(added)}\n\n")
+    chunks, lines = [], []
+    for nickname in added:
+        line = f"• {nickname}"
+        # Telegram counts UTF-16 units; leave room for the part label.
+        if lines and len((header + "\n".join([*lines, line])).encode("utf-16-le")) // 2 > 3400:
+            chunks.append(header + "\n".join(lines))
+            lines = []
+        lines.append(line)
+    if lines:
+        chunks.append(header + "\n".join(lines))
+    if len(chunks) > 1:
+        chunks = [f"{chunk}\n\nЧасть {part} из {len(chunks)}" for part, chunk in enumerate(chunks, 1)]
+    return chunks
 
 
 def format_windows_result(result) -> str:
