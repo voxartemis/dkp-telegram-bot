@@ -505,6 +505,11 @@ class GoogleSheetsService:
              f'{guard}E{number}>=\'Правила\'!$B$3),\'Правила\'!$B$4,0))')
             for guard in ("", f"ISNUMBER(E{number}),")
         ]
+        expected.append(
+            f'=IF(A{number}="","",IF(ISNUMBER(E{number}),'
+            f'IF(AND(I{number}="Подтверждено",J{number}="ОК",'
+            f'E{number}>=\'Правила\'!$B$3),\'Правила\'!$B$4,0),0))'
+        )
         if not any(_same_formula(_cell(row, 10), formula) for formula in expected):
             raise SheetsConfigurationError(f"Неизвестная финансовая формула K{number}; автоматическая запись остановлена.")
 

@@ -537,6 +537,47 @@ async def test_numeric_guard_formula_whitelist_does_not_accept_other_changes(she
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("separator", [",", ";"])
+async def test_sequential_numeric_guard_formula_is_accepted_without_changing_it(sheets, separator):
+    service, transport = sheets
+    row = transport.data["КРП Очередь"][1]
+    formula = ('=IF(A2="","",IF(ISNUMBER(E2),IF(AND(I2="Подтверждено",J2="ОК",'
+               'E2>=\'Правила\'!$B$3),\'Правила\'!$B$4,0),0))').replace(",", separator)
+    row[10] = formula
+
+    assert (await service.doctor())[-1] == "Первая свободная строка готова для экспорта."
+    await service.ensure_queue_rows([queue_row()])
+
+    assert row[10] == formula
+    assert row[4] == 10000
+    assert row[8] == "На проверке"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("separator", [",", ";"])
+@pytest.mark.parametrize(("old", "new"), [
+    ('I2="Подтверждено"', "TRUE"),
+    ('J2="ОК"', "TRUE"),
+    ("AND(", "OR("),
+    ("ISNUMBER(E2)", "ISNUMBER(D2)"),
+    ("ISNUMBER(E2)", "ISTEXT(E2)"),
+    ("E2>='Правила'!$B$3", 'E2>="10000"'),
+    ("E2>='Правила'!$B$3", "E2>=0"),
+])
+async def test_sequential_numeric_guard_rejects_changed_financial_conditions(sheets, separator, old, new):
+    service, transport = sheets
+    row = transport.data["КРП Очередь"][1]
+    row[10] = ('=IF(A2="","",IF(ISNUMBER(E2),IF(AND(I2="Подтверждено",J2="ОК",'
+               'E2>=\'Правила\'!$B$3),\'Правила\'!$B$4,0),0))').replace(old, new).replace(",", separator)
+
+    with pytest.raises(SheetsConfigurationError, match="финансовая формула K2"):
+        await service.ensure_queue_rows([replace(queue_row(), contribution=None)])
+
+    assert not transport.writes
+    assert not transport.clears
+
+
+@pytest.mark.asyncio
 async def test_unknown_contribution_is_not_exported_as_empty_text(sheets):
     service, transport = sheets
     row = transport.data["КРП Очередь"][1]
