@@ -44,6 +44,7 @@ async def test_prepare_returns_fresh_context_images_and_schema_without_interchan
     assert prepared["context"]["submission_dkp_roster"] == ["TokyoDance"]
     assert prepared["context"]["current_dkp_roster"] == ["TokyoDance"]
     assert prepared["context"]["submitted_at"] == submission.submitted_at.isoformat()
+    assert prepared["context"]["nickname_comparison"] == "unicode_nfkc_casefold"
     assert len(prepared["context"]["images"]) == 2
     assert all(image["local_path"].startswith(str(worker.data_dir)) for image in prepared["context"]["images"])
     assert "students" in prepared["response_schema"]["required"]
@@ -52,6 +53,44 @@ async def test_prepare_returns_fresh_context_images_and_schema_without_interchan
     assert adapter.calls == 0
     assert not sheets.rows and not transport.messages
     assert (await worker.repository.load_submission(submission.public_id)).job.attempts == 0
+
+
+async def test_cli_accepts_case_variants_and_exports_original_cyrillic_student_once(setup_worker):
+    worker, original, _adapter, sheets, transport = setup_worker
+    await worker.repository.bind("123", "Hardman")
+    submission, _, _ = await worker.repository.finalize(
+        123, ["Твинхарда1"],
+        [dict(telegram_file_id=f"hardman-f{i}", telegram_file_unique_id=f"hardman-u{i}") for i in (1, 2)],
+        original.period_title, original.period_start, "hardman-case-draft",
+        expected_main="hardman", canonical_main="HardMan", submitted_at=original.submitted_at,
+    )
+    sheets.period = type(sheets.period)(
+        sheets.period.title, sheets.period.start, sheets.period.end, ("HARDMAN",),
+    )
+    prepared = await prepare(worker, submission)
+    assert prepared["context"]["recipient_main"] == "HardMan"
+    assert prepared["context"]["current_bound_main"] == "Hardman"
+    assert prepared["context"]["students"] == ["Твинхарда1"]
+    result = judgment(prepared, cycle_contribution=11000)
+    result.recipient_main = "hArDmAn"
+    result.students[0].nickname = "твинхарда1"
+
+    first = await apply(worker, submission, result)
+    assert first["completed"] and first["counts"]["processed"] == 1
+    student = first["state"]["students"][0]
+    assert student["nickname"] == student["verification"]["nickname"] == "Твинхарда1"
+    assert student["verification"]["result"] == "pass"
+    assert student["status"] == "pending"  # Judgment must not approve the ledger.
+    queued = next(iter(sheets.rows.values()))
+    assert queued.nickname == "Твинхарда1" and queued.recipient_main == "HardMan"
+    assert queued.submitted_at == original.submitted_at
+
+    result.recipient_main = "HARDMAN"
+    result.students[0].nickname = "ТВИНХАРДА1"
+    repeated = await apply(worker, submission, result)
+    assert repeated["already_processed"] and repeated["counts"]["skipped"] == 1
+    assert len(sheets.rows) == len(transport.messages) == 1
+    assert (await worker.repository.load_submission(submission.public_id)).job.attempts == 1
 
 
 async def test_apply_revalidates_current_state_and_preserves_manual_approval_on_repeat(setup_worker):

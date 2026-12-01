@@ -71,6 +71,85 @@ def test_normalization_keeps_original_spelling_and_rejects_hidden_controls():
         parse_nicknames("Twink\u200b1")
 
 
+def hardman_context(**updates):
+    values = dict(
+        recipient_main="HardMan", current_bound_main="Hardman",
+        submission_dkp_roster=["hardman"], current_dkp_roster=["HARDMAN"],
+        students=["Твинхарда1"],
+    )
+    values.update(updates)
+    return make_context(**values)
+
+
+def hardman_result(context, **student_changes):
+    values = {"nickname": "твинхарда1", "cycle_contribution": 11000}
+    values.update(student_changes)
+    return make_result(context, recipient_main="hArDmAn", students=[make_student(**values)])
+
+
+def test_case_only_recipient_and_cyrillic_student_variants_pass_preserving_original_names():
+    context = hardman_context()
+    checked = AgentVerificationService.validate(context, hardman_result(context))
+    assert checked.recipient_eligible
+    assert checked.recipient_main == "HardMan"
+    assert checked.students[0].nickname == "Твинхарда1"
+    assert checked.students[0].result == "pass"
+    assert checked.students[0].cycle_contribution == 11000
+
+
+def test_context_declares_case_insensitive_identity_policy_and_rejects_incompatible_policy():
+    context = hardman_context()
+    assert context.model_dump(mode="json")["nickname_comparison"] == "unicode_nfkc_casefold"
+    with pytest.raises(ValidationError):
+        hardman_context(nickname_comparison="case_sensitive")
+
+
+@pytest.mark.parametrize("field,value", [
+    ("recipient", "HardMen"), ("recipient", "HаrdMan"),  # Cyrillic а differs from Latin a.
+    ("student", "твинхарда2"), ("student", "твинхардо1"),
+    ("student", "Tвинхарда1"),  # Latin T differs from Cyrillic Т.
+])
+def test_case_insensitive_identity_still_rejects_other_letters_digits_and_homoglyphs(field, value):
+    context = hardman_context()
+    result = hardman_result(context)
+    if field == "recipient":
+        result.recipient_main = value
+    else:
+        result.students[0].nickname = value
+    with pytest.raises(InvalidAgentResult):
+        AgentVerificationService.validate(context, result)
+
+
+def test_uppercase_cyrillic_registry_entry_still_blocks_same_student():
+    context = hardman_context(existing_students=[
+        ExistingStudent(submission_id="earlier-submission", nickname="ТВИНХАРДА1", status="Подтверждено"),
+    ])
+    checked = AgentVerificationService.validate(context, hardman_result(context))
+    assert checked.recipient_eligible
+    assert checked.students[0].duplicate
+    assert checked.students[0].result == "fail"
+    assert checked.students[0].nickname == "Твинхарда1"
+
+
+@pytest.mark.parametrize("context_changes,student_changes,expected", [
+    ({"active_period": "Декабрь 2026", "active_period_start": "2026-12-01"}, {}, "review"),
+    ({}, {"cycle_contribution": 8425, "total_contribution": 8425, "contribution_valid": False}, "fail"),
+])
+def test_case_only_names_do_not_relax_period_or_contribution_rules(context_changes, student_changes, expected):
+    context = hardman_context(**context_changes)
+    checked = AgentVerificationService.validate(context, hardman_result(context, **student_changes))
+    assert checked.recipient_eligible
+    assert checked.recipient_main == "HardMan"
+    assert checked.students[0].nickname == "Твинхарда1"
+    assert checked.students[0].result == expected
+    assert context.submission_period == "Ноябрь 2026"
+    assert context.submission_period_start == "2026-11-01"
+    if expected == "review":
+        assert "Смена периода" in checked.students[0].comment
+    else:
+        assert not checked.students[0].contribution_valid
+
+
 @pytest.mark.parametrize("cycle,total,expected", [
     (10000, None, "pass"), (None, 10000, "pass"), (9999, 10000, "pass"),
     (10000, 8241, "pass"), (9999, 9999, "fail"), (10999, 10999, "pass"), (0, 0, "fail"),
