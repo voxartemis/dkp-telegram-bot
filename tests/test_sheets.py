@@ -2,6 +2,7 @@ import asyncio
 import copy
 import json
 import re
+from dataclasses import replace
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from urllib.parse import unquote
@@ -57,6 +58,8 @@ class FakeSheets:
                        f'E{n}>=\'Правила\'!$B$3),\'Правила\'!$B$4,0))')
             self.data["КРП Очередь"].append(row)
         self.writes = []
+        self.clears = []
+        self.lose_clear_response_once = False
         self.lose_write_response_once = False
 
     @staticmethod
@@ -80,6 +83,17 @@ class FakeSheets:
         if method == "GET" and path.startswith("/values/"):
             title, r1, r2, c1, c2 = self.coordinates(unquote(path.removeprefix("/values/")))
             return {"values": copy.deepcopy([row[c1:c2] for row in self.data[title][r1:r2]])}
+        if method == "POST" and path == "/values:batchClear":
+            self.clears.append(copy.deepcopy(json))
+            for range_name in json["ranges"]:
+                title, r1, r2, c1, c2 = self.coordinates(range_name)
+                for row in self.data[title][r1:r2]:
+                    for column in range(c1, c2):
+                        row[column] = None
+            if self.lose_clear_response_once:
+                self.lose_clear_response_once = False
+                raise SheetsUnavailable("clear response lost")
+            return {"clearedRanges": json["ranges"]}
         if method == "POST" and path == "/values:batchUpdate":
             self.writes.append(copy.deepcopy(json))
             for change in json["data"]:
@@ -87,7 +101,10 @@ class FakeSheets:
                 for i, values in enumerate(change["values"], r1):
                     row = self.data[title][i]
                     row.extend([""] * (c2 - len(row)))
-                    row[c1:c2] = values
+                    # The Values API skips null inputs; it does not clear them.
+                    for column, value in enumerate(values, c1):
+                        if value is not None:
+                            row[column] = value
             if self.lose_write_response_once:
                 self.lose_write_response_once = False
                 raise SheetsUnavailable("response lost")
@@ -480,6 +497,121 @@ async def test_localized_financial_formula_still_requires_exact_approval_gate(sh
     with pytest.raises(SheetsConfigurationError, match="финансовая формула K2"):
         await service.ensure_queue_rows([queue_row()])
     assert not transport.writes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("separator", [",", ";"])
+async def test_numeric_guard_formula_is_accepted_without_changing_it(sheets, separator):
+    service, transport = sheets
+    row = transport.data["КРП Очередь"][1]
+    formula = ('=IF(A2="","",IF(AND(I2="Подтверждено",J2="ОК",ISNUMBER(E2),'
+               'E2>=\'Правила\'!$B$3),\'Правила\'!$B$4,0))').replace(",", separator)
+    row[10] = formula
+
+    await service.ensure_queue_rows([queue_row()])
+
+    assert row[10] == formula
+    assert row[4] == 10000
+    assert row[8] == "На проверке"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("old", "new"), [
+    ('I2="Подтверждено"', 'I2="На проверке"'),
+    ("AND(", "OR("),
+    ("ISNUMBER(E2)", "ISNUMBER(D2)"),
+    ("ISNUMBER(E2)", "ISTEXT(E2)"),
+    ("E2>='Правила'!$B$3", "E2>=0"),
+])
+async def test_numeric_guard_formula_whitelist_does_not_accept_other_changes(sheets, old, new):
+    service, transport = sheets
+    row = transport.data["КРП Очередь"][1]
+    row[10] = ('=IF(A2="","",IF(AND(I2="Подтверждено",J2="ОК",ISNUMBER(E2),'
+               'E2>=\'Правила\'!$B$3),\'Правила\'!$B$4,0))').replace(old, new)
+
+    with pytest.raises(SheetsConfigurationError, match="финансовая формула K2"):
+        await service.ensure_queue_rows([replace(queue_row(), contribution=None)])
+
+    assert not transport.writes
+    assert not transport.clears
+
+
+@pytest.mark.asyncio
+async def test_unknown_contribution_is_not_exported_as_empty_text(sheets):
+    service, transport = sheets
+    row = transport.data["КРП Очередь"][1]
+    # A previous RAW "" write is visually blank but still text in Sheets.
+    row[4] = ""
+    before = copy.deepcopy(row)
+    await service.ensure_queue_rows([replace(queue_row(), contribution=None)])
+
+    change = transport.writes[0]["data"][0]
+    assert change["range"] == "'КРП Очередь'!A2:E2"
+    assert change["values"][0][4] is None
+    assert transport.clears == [{"ranges": ["'КРП Очередь'!E2"]}]
+    assert row[4] is None  # Explicit clear, not a skipped stale empty string.
+    assert row[8] == "На проверке"
+    assert [row[n] for n in (5, 9, 10)] == [before[n] for n in (5, 9, 10)]
+
+
+@pytest.mark.asyncio
+async def test_unknown_contribution_retry_never_clears_an_existing_award(sheets):
+    service, transport = sheets
+    item = replace(queue_row(), contribution=None)
+    await service.ensure_queue_rows([item])
+    row = transport.data["КРП Очередь"][1]
+    row[4], row[8], row[11] = 10000, "Подтверждено", "Вклад проверен вручную"
+    before = copy.deepcopy(row)
+
+    await service.ensure_queue_rows([item])
+
+    assert row == before
+    assert len(transport.writes) == len(transport.clears) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost_phase", ["clear", "write"])
+async def test_unknown_contribution_lost_response_reconciles_before_retry(sheets, monkeypatch, lost_phase):
+    service, transport = sheets
+    setattr(transport, f"lose_{lost_phase}_response_once", True)
+    row = transport.data["КРП Очередь"][1]
+
+    async def after_failure(_):
+        if lost_phase == "write":
+            # A completed export can be reviewed while its response is lost.
+            row[4], row[8] = 10000, "Подтверждено"
+
+    monkeypatch.setattr("app.integrations.sheets.service.asyncio.sleep", after_failure)
+    await service.ensure_queue_rows([replace(queue_row(), contribution=None)])
+
+    assert len(transport.writes) == 1
+    assert len(await service.get_student_registry()) == 1
+    if lost_phase == "clear":
+        assert len(transport.clears) == 2
+        assert row[4] is None
+        assert row[8] == "На проверке"
+    else:
+        assert len(transport.clears) == 1
+        assert row[4] == 10000
+        assert row[8] == "Подтверждено"
+
+
+@pytest.mark.asyncio
+async def test_lost_clear_response_does_not_clear_a_slot_changed_before_retry(sheets, monkeypatch):
+    service, transport = sheets
+    transport.lose_clear_response_once = True
+    row = transport.data["КРП Очередь"][1]
+
+    async def after_failure(_):
+        row[0], row[3], row[4] = "MANUAL", "AnotherStudent", 10000
+
+    monkeypatch.setattr("app.integrations.sheets.service.asyncio.sleep", after_failure)
+    with pytest.raises(SheetsConfigurationError, match="Зарезервированная строка была изменена"):
+        await service.ensure_queue_rows([replace(queue_row(), contribution=None)])
+
+    assert row[4] == 10000
+    assert not transport.writes
+    assert len(transport.clears) == 1
 
 
 @pytest.mark.asyncio

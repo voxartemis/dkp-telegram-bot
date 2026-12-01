@@ -429,6 +429,7 @@ class GoogleSheetsService:
                     return
                 available = [n for n, row in enumerate(snapshot[1:], 2) if self._blank(row)]
                 ranges = []
+                clear_ranges = []
                 for key, item in missing:
                     if key in assigned:
                         number = assigned[key]
@@ -455,10 +456,16 @@ class GoogleSheetsService:
                         comment = f"Получатель отсутствует в текущем DKP-составе. {comment}"
                     if item.contribution is not None and (isinstance(item.contribution, bool) or item.contribution < 0):
                         raise SheetsConfigurationError("Вклад должен быть неотрицательным целым числом.")
+                    if item.contribution is None:
+                        # RAW "" remains text and may pass a numeric Sheets
+                        # comparison; null only skips the cell. Explicitly
+                        # clear E in this validated, unused slot first, since
+                        # a previous empty-string write looks blank on reads.
+                        clear_ranges.append(sheet_range(QUEUE_TITLE, f"E{number}"))
                     ranges.extend([
                         {"range": sheet_range(QUEUE_TITLE, f"A{number}:E{number}"), "values": [[
                             item.submission_id, (ledger_date - GOOGLE_EPOCH).days, item.recipient_main,
-                            item.nickname, "" if item.contribution is None else item.contribution,
+                            item.nickname, item.contribution,
                         ]]},
                         {"range": sheet_range(QUEUE_TITLE, f"G{number}:I{number}"), "values": [[
                             source, item.submitted_by, "На проверке",
@@ -466,6 +473,10 @@ class GoogleSheetsService:
                         {"range": sheet_range(QUEUE_TITLE, f"L{number}"), "values": [[comment]]},
                     ])
                 try:
+                    if clear_ranges:
+                        await self.transport.request(
+                            "POST", "/values:batchClear", json={"ranges": clear_ranges},
+                        )
                     await self._batch_write(ranges)
                 except SheetsUnavailable:
                     if attempt == 2:
@@ -489,9 +500,12 @@ class GoogleSheetsService:
             raise SheetsConfigurationError(
                 f"Формула J{number} не поддерживает повтор после отклонения. Запустите sheets doctor/repair."
             )
-        expected = (f'=IF(A{number}="","",IF(AND(I{number}="Подтверждено",J{number}="ОК",'
-                    f'E{number}>=\'Правила\'!$B$3),\'Правила\'!$B$4,0))')
-        if not _same_formula(_cell(row, 10), expected):
+        expected = [
+            (f'=IF(A{number}="","",IF(AND(I{number}="Подтверждено",J{number}="ОК",'
+             f'{guard}E{number}>=\'Правила\'!$B$3),\'Правила\'!$B$4,0))')
+            for guard in ("", f"ISNUMBER(E{number}),")
+        ]
+        if not any(_same_formula(_cell(row, 10), formula) for formula in expected):
             raise SheetsConfigurationError(f"Неизвестная финансовая формула K{number}; автоматическая запись остановлена.")
 
     async def doctor(self, *, period_title: str | None = None) -> list[str]:
