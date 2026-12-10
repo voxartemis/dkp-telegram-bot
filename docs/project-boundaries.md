@@ -36,5 +36,7 @@ Telegram, Google Sheets, SSH и приложение Codex остаются вн
 
 Репозиторий не использует общие объекты или alternates исходного Git.
 Исходная копия и история сохранены в `D:\User\L2Agent`; дальнейшая разработка
-ведётся здесь. Production на VPS не перемещён. Новый remote пока не настроен:
-старый `voxartemis/l2agent` относится к исходному проекту.
+ведётся здесь. Production на VPS не перемещён. Remote `origin` указывает на
+[voxartemis/dkp-telegram-bot](https://github.com/voxartemis/dkp-telegram-bot).
+Ветка `main` отслеживает `origin/main`. Репозиторий публичный.
+Старый `voxartemis/l2agent` относится к исходному проекту.
