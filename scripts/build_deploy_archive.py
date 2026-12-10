@@ -16,6 +16,7 @@ SOURCE_FILES = (
     "pyproject.toml",
     "uv.lock",
     "README.md",
+    "AGENTS.md",
     ".dockerignore",
     ".env.example",
 )
