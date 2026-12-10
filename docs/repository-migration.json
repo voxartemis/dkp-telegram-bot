@@ -1,0 +1,69 @@
+{
+  "source_repository": "https://github.com/voxartemis/l2agent.git",
+  "source_head": "c335373af0d3b6de4519c02d8265aa4af3898392",
+  "split_head": "0eba78fb49e78740662ca97ace17a8be3f279402",
+  "method": "git subtree split --prefix=blackwood-bot",
+  "verified_equal_trees_and_commit_metadata": true,
+  "commits": [
+    {
+      "original": "46a7c00e16b30ba6cc4b438c38e3e76ed9155103",
+      "extracted": "a6d410d6b6147e27fd92fd43d7aa70e77ba6c376"
+    },
+    {
+      "original": "94161fd1a8aed936f5cb290ea0db6aa8794ad8c9",
+      "extracted": "3b7c617615a85b443a34e16046b1d8ddfd314156"
+    },
+    {
+      "original": "2b4c5eaf56ee52f6011ee48a2d59047db91151f7",
+      "extracted": "0d79b3cf17ffce3036e74e53b2fa48e4e48ceedb"
+    },
+    {
+      "original": "d246f799d85b10582ea0c5c9018cf284d962fd11",
+      "extracted": "8dba993a9c9b245930f1aa56853cdacecf8fe152"
+    },
+    {
+      "original": "e4e672ab40caa838c2922c3dc5fa86666eabd10e",
+      "extracted": "30483612032fe25d8e460d2da1e205a6a4197927"
+    },
+    {
+      "original": "7ca1837b6d76fada4d82bd5b49adcc50269b7e4c",
+      "extracted": "c3af644b24f90aa2da96da74136bb16471804f13"
+    },
+    {
+      "original": "9b72242460d4ba25275a0db0bd50abd015949700",
+      "extracted": "d884399740e7880689bab25625aa030d3345696c"
+    },
+    {
+      "original": "b9dc2a0f7dda349e41fc2e7f402f8fe73d1f7667",
+      "extracted": "9b0ca0c8815cd9a1f83d1a55feb8e4c04378291a"
+    },
+    {
+      "original": "2c9be8f6c4075332bd1bb085934ec15eb6fd1c40",
+      "extracted": "ffd2e52e0553b76547e885c650cca32fec59c194"
+    },
+    {
+      "original": "983861266010a30aca46e1bfa3d31c52423aa5bc",
+      "extracted": "9bbb8d061e0d6b1f99be00c96684820fe16bdacf"
+    },
+    {
+      "original": "0ffc00d1ca5aed491fe371961093478e741833e6",
+      "extracted": "1e288212ee23a02cd8814af7d313c70bbf1b2f04"
+    },
+    {
+      "original": "97d77e7b889154503a1bb2810520c01228d2b4f0",
+      "extracted": "fedcc82fb3fa76d96d1025975756b9dbb34b8156"
+    },
+    {
+      "original": "73daec2f21096af4ab724c7925debf327e808f6a",
+      "extracted": "52a2b900a6bf1239976a73708b0bb3fb299e22ef"
+    },
+    {
+      "original": "4d91cd21d9068a65515484128035c3f907736ae7",
+      "extracted": "7737be00b7dcbbb5e1cf4ee4e6ef03776913c273"
+    },
+    {
+      "original": "c335373af0d3b6de4519c02d8265aa4af3898392",
+      "extracted": "0eba78fb49e78740662ca97ace17a8be3f279402"
+    }
+  ]
+}

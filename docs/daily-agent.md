@@ -16,7 +16,7 @@ Production: `AGENT_PROVIDER=agent`, `REPORT_DESTINATION=agent`. Отчёты, с
 заявок и загрузки доказательств. Старые недоставленные сообщения outbox тоже
 не отправляются; резервная доставка отчётов через Telegram запрещена.
 
-Локальный проект: `D:\User\L2Agent\blackwood-bot`.
+Локальный проект: `D:\User\blackwood-bot`.
 VPS: `ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 artin@185.190.140.250`.
 Каталог VPS: `/home/artin/blackwood-bot`. Рабочая SQLite и скриншоты находятся
 в `data` на VPS. Google ledger: `1ELRs34Wbg09fvpuVK24WjPW5lEn1BSlx4O049XdYqhU`.
