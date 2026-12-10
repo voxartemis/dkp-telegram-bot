@@ -1,0 +1,67 @@
+Synthetic demo / Демонстрация на вымышленных данных
+Real application formatters and validation; no live Telegram, Sheets or vision calls.
+Сообщения и проверка правил из кода; без обращений к Telegram, Sheets или vision-модели.
+
+## 1. Registration / Регистрация
+
+Регистрация #42
+
+Игрок: Demo Player
+Username: не указан
+Telegram ID: 100000001
+Основа: DemoMain
+
+Статус: Ждёт решения КЛ
+
+Подтвердить | Отклонить
+
+## 2. Approved member menu / Меню участника
+
+Мой DKP
+Внести учеников | Мои окна
+Правила DKP | Как получить DKP
+
+## 3. Input normalization / Нормализация ввода
+
+Input: Orion, ORION, Lyra, Vega
+Parsed: Orion, Lyra, Vega
+
+## 4. Validated agent report / Отчёт после проверки правил
+
+CRP-DEMO-001 — DemoMain
+Период: Декабрь 2026
+Подано учеников: 3
+PASS: 1  REVIEW: 1  FAIL: 1
+Потенциальное DKP: 10
+
+✅ Orion — BlackWood, за цикл 10 000, дублей нет
+⚠️ Lyra — ник найден, но значение вклада читается неоднозначно
+  REVIEW — вклад не удалось надёжно определить; Нужен более чёткий скриншот вклада.
+❌ Vega — FAIL — недостаточный вклад (меньше 10000)
+
+Статус: ждёт ручной проверки.
+Результат агента не начисляет DKP. Решение принимается вручную в Google Sheet.
+
+## 5. Before manual approval / До ручного решения
+
+DemoMain
+Период: Декабрь 2026
+Участие: ✅ участвует
+
+КМы: 300
+Ученики: 0
+Герой: 0
+Прочее: 0
+Всего: 300
+
+## 6. After manual approval / После ручного решения
+
+DemoMain
+Период: Декабрь 2026
+Участие: ✅ участвует
+
+КМы: 300
+Ученики: 10
+Герой: 0
+Прочее: 0
+Всего: 310

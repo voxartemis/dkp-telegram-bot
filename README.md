@@ -1,369 +1,156 @@
-# BlackWood Bot
+# DKP Telegram Bot
 
-Единый Telegram-бот клана BlackWood. Рабочий модуль MVP — DKP: приём учеников со скриншотами, отдельная проверка агентом, ручное решение КЛ в существующей Google Sheet и просмотр DKP из неё.
+**Telegram submissions, screenshot evidence, assisted review and a Google Sheets ledger — one complete workflow.**
 
-Python 3.12+, aiogram 3, SQLAlchemy 2, SQLite WAL, Alembic, Google Sheets API. Redis, web-панель и отдельные боты не нужны. Зависимости зафиксированы в `uv.lock`.
+[Русский](README.ru.md) · [See the examples](docs/examples/README.md) · [Operations guide (RU)](docs/operations.ru.md)
 
-**Google Sheet — единственный финансовый ledger.** SQLite хранит привязки, черновики, заявки, результаты проверок и задания. AI никогда не устанавливает «Подтверждено» и не ведёт собственный баланс.
+Built by [Artem / voxartemis](https://github.com/voxartemis) for the BlackWood gaming clan. This is an independently developed project and a portfolio case for custom Telegram workflow automation.
 
-## Быстрый запуск на Linux VPS
+Members submit evidence in chat. An external agent reviews it. Application rules validate the agent's response. An administrator makes the final decision in Google Sheets, and members can check their balance in Telegram.
 
-Этот каталог является самостоятельным корнем проекта: код, миграции, тесты,
-инструкции агента, Docker и настройки Git находятся внутри него. Соседние
-каталоги `L2Agent/tools`, `node_modules` и родительский `AGENTS.md` для работы не нужны.
-Подробности отделения репозитория и внешних подключений: [границы проекта](docs/project-boundaries.md).
+**The service this demonstrates:** a Telegram bot that collects structured requests and attachments, routes them for review, and keeps an existing spreadsheet as the team's working record.
 
-1. Создайте бота у [BotFather](https://t.me/BotFather): `/newbot`, имя `BlackWood Bot`, свободный username. Сохраните токен. Администраторы должны открыть личный чат с ботом, чтобы получать заявки на регистрацию. Отчёты DKP-агента публикуются отдельно в Codex.
-2. Установите Docker Engine и Compose plugin. Скопируйте этот каталог на VPS.
-3. Подготовьте конфигурацию:
+## The problem and the working solution
 
-   ```sh
-   cp .env.example .env
-   mkdir -p secrets data
-   chmod 700 secrets
-   ```
+DKP is a points system used by a gaming community to account for participation and contributions. Here, members submit recruited players and screenshots as evidence. The workflow needs to connect each submission to the right member and month, check eligibility and duplicates, and keep the final decision with the clan administrator.
 
-4. В `.env` заполните `TELEGRAM_BOT_TOKEN` и `TELEGRAM_ADMIN_IDS=123456789,987654321`. Нужны числовые **user_id**, не username и не ID группы. Команда `/start` показывает привязанную основу. Если ID администратора ещё неизвестен, получите его из Telegram Bot API `getUpdates` после сообщения боту, до включения polling; не публикуйте URL с токеном.
+| Operational need | Implemented in this project |
+| --- | --- |
+| Know who is submitting | Telegram account binding to a main character, approved by an administrator |
+| Collect complete evidence | Guided submission of names and screenshots, with persistent drafts |
+| Review screenshot-based claims | External agent interface, structured results and application-level validation |
+| Keep control over awards | New ledger rows remain `На проверке` (pending review); approval is manual |
+| Avoid a second source of balances | Google Sheets is the authoritative ledger; the bot reads its values |
+| Recover from interrupted processing | Stored jobs, checkpoints, write deduplication and notification queues |
 
-   До запуска polling можно использовать безопасную проверку: `uv run python -m app.setup_check telegram`
-   (в Windows с подготовленной средой: `.venv\Scripts\python.exe -m app.setup_check telegram`).
-   Она читает токен из `.env`, выводит имя бота и user ID авторов личных сообщений, не раскрывая
-   токен или тексты сообщений. Администраторы автоматически не назначаются. Проверка заполнения
-   без сетевых запросов: `python -m app.setup_check status`. Для проверки Compose используйте
-   `docker compose config --quiet`, чтобы не вывести секреты в терминал.
-5. Создайте Google service account, положите JSON в `secrets/google-service-account.json` и дайте ему доступ к таблице, как описано ниже.
-6. Соберите образ и выполните миграции:
+This repository documents the implementation. It does not claim measured time savings, customer revenue or a paid client engagement.
 
-   ```sh
-   docker compose build
-   docker compose run --rm migrate
-   ```
+## What it looks like
 
-7. Проверьте существующую таблицу:
+The current bot interface is **Russian**; English documentation does not imply an English bot UI. The examples below use **synthetic identities and data**, rendered by the actual application code. They are not screenshots of a live customer conversation.
 
-   ```sh
-   docker compose run --rm worker python -m app.integrations.sheets.cli doctor
-   docker compose run --rm worker python -m app.integrations.sheets.cli repair
-   ```
+### 1. Registration and member menu
 
-   `repair` без `--apply` показывает план и ничего не меняет. В исходной таблице формула J считает дублем даже отклонённую заявку. До приёма повторных учеников требуется исправить **известные формулы только пустых строк**. После проверки плана и создания копии таблицы выполните:
-
-   ```sh
-   docker compose run --rm worker python -m app.integrations.sheets.cli repair --apply
-   docker compose run --rm worker python -m app.integrations.sheets.cli doctor
-   ```
-
-   Это отдельная административная операция. Обычный бот/worker формулы не исправляет. Поля статуса и занятые строки команда сохраняет. Подробности: [формат и диагностика таблицы](docs/sheets.md).
-
-8. Запустите:
-
-   ```sh
-   docker compose up -d
-   docker compose logs -f bot scheduler
-   ```
-
-Compose сначала выполняет единственный сервис `migrate`, затем запускает `bot` и `scheduler`. Сервисы автоматически восстанавливаются после перезапуска VPS. `./data` содержит SQLite, FSM, скриншоты, JSON агента и checkpoints; каталог общий для всех процессов. Google credentials подключены read-only. Логи идут в stdout, Docker ограничивает их размер.
-
-**Не запускайте два polling-процесса одного бота.** Все workers и команды исправления таблицы обязаны использовать один `DATA_DIR` и SQLite на локальном диске одного VPS. Общая файловая блокировка сериализует запись в Sheet. Сетевой диск/NFS для SQLite не используется.
-
-## Google credentials и таблица
-
-В [Google Cloud Console](https://console.cloud.google.com/) создайте проект, включите **Google Sheets API**, создайте Service Account и ключ JSON. В Google Sheet нажмите «Настройки доступа» и добавьте `client_email` из JSON с ролью «Редактор». Не публикуйте JSON и не добавляйте его в Git.
-
-ID таблицы по умолчанию:
+An administrator receives a registration card and chooses `Подтвердить` / `Отклонить` (approve / reject). Once bound, a member sees:
 
 ```text
-1ELRs34Wbg09fvpuVK24WjPW5lEn1BSlx4O049XdYqhU
+Мой DKP
+Внести учеников | Мои окна
+Правила DKP | Как получить DKP
 ```
 
-Service account нужен боту независимо от доступа вашего личного аккаунта. Права «Редактор» необходимы worker для `КРП Очередь`; месячный лист бот только читает.
+These open the member's balance, recruit submission, alternate characters and reference information. Binding a Telegram account does not automatically grant eligibility for every accounting period.
 
-Исходная таблица проверена на чтение при реализации. Заголовки и формулы адаптера соответствуют её текущему формату. Проверочные заявки в настоящую таблицу не записывались.
+### 2. A submission with three different outcomes
 
-## Первое использование
+The member enters names and uploads screenshot evidence. Repeated names are normalized: `Orion, ORION, Lyra, Vega` becomes `Orion, Lyra, Vega`.
 
-У обычного игрока до подтверждения привязки главное меню содержит только **«Регистрация»**. После подтверждения доступны **«Мой DKP»**, **«Внести учеников»**, **«Мои окна»**, **«Правила DKP»** и **«Как получить DKP»**. Отсутствие основы в DKP-составе текущего месяца не возвращает кнопку регистрации: меню зависит от постоянной активной привязки. После отключения привязки меню снова предлагает регистрацию. Администраторы из `TELEGRAM_ADMIN_IDS` дополнительно видят **«Участники»**; административный доступ не зависит от игровой привязки.
-
-«Правила DKP» и «Как получить DKP» содержат отдельные справки с оформлением Telegram. Для просмотра нужна подтверждённая привязка; справки работают без обращения к Google Sheet и доступны также вне месячного состава. Просмотр во время подачи заявки сохраняет черновик и его кнопки. Тексты находятся в `app/modules/dkp/info.py`.
-
-«Мои окна» читает актуальный список из Google Sheet для привязанной основы и показывает его страницами по 8 ников. Внутри доступны добавление, обновление списка и удаление выбранного окна с подтверждением. Игрок управляет только собственными окнами; участие в текущем DKP-периоде не требуется. Просмотр и удаление сохраняют незавершённый черновик заявки. Перед удалением бот повторно проверяет привязку и содержимое списка; устаревшие кнопки требуют обновить список. Удаление последнего окна оставляет строку основы. История КМ и начисления DKP не меняются.
-
-«Мои окна» → «Добавить окна» принимает несколько ников через запятую и сразу дописывает их в колонку D листа «Окна» у привязанной основы. Прежняя кнопка/сообщение «Добавить окна» также поддерживается. Если строки основы ещё нет, бот создаёт её в свободной строке со статусом «Активен»; КП и признак ПЛ не назначает. Существующие окна сохраняются; уже внесённые ники пропускаются, окна другой основы не переносятся автоматически. В существующей строке меняется только список окон. Отдельное одобрение КЛ не требуется. `/cancel` отменяет ввод; при ошибке сети ввод можно повторить без создания дублей. Замороженный месячный DKP-состав при этом не дополняется.
-
-После успешного добавления новых окон бот ставит в SQLite уведомления для `TELEGRAM_ADMIN_IDS`: основа, Telegram username/ID игрока, количество и ники новых окон. Уже внесённые и конфликтующие ники в уведомление не входят; повторная отправка прежнего списка не создаёт новое сообщение. Длинные списки разбиваются на части. Отдельный фоновый отправщик бота проверяет очередь каждые 5 секунд, независимо от агента, отчётов КЛ и `DKP_NOTIFICATIONS_ENABLED`. Временные ошибки Telegram повторяются с задержкой; сохранённые сообщения переживают перезапуск. Если получатель удалён из admin IDs или заблокировал бота, отправка прекращается. Изменения листа «Окна» вручную за пределами бота этот механизм не отслеживает. После потери ответа Telegram технически возможна повторная доставка одного сообщения.
-
-«Мой DKP» показывает основу, название периода и участие в его составе. У участников ниже идут **КМы, Ученики, Герой, Прочее, Всего** и предварительная выплата. «Герой» — только награда за геройство; «Прочее» — ручные начисления КЛ, включая награды за залив, высокие места на Олимпе и другие полезные для клана действия (например, удачный рекрутинг). Эти две категории отображаются отдельно. В личной карточке значения отображаются без суффикса DKP; общий результат и выплата читаются из таблицы. Для основы вне состава показываются только ник, период и статус участия, без нулевого баланса. По запросу `@blackwood_clan_bot dkp` в группе или топике ответ сокращён до `Ник: 340 DKP (1 234 000 000 аден)`; если выплата ещё не рассчитана, сумма в скобках не выводится. Старая кнопка «Посмотреть DKP» продолжает работать и обновляет меню.
-
-Чтобы открыть меню или вернуть скрытые кнопки, отправьте `/start` либо выберите его в Telegram-кнопке **«Меню»** рядом с полем ввода. Подсказка есть в описании бота и поле ввода. Обычное текстовое сообщение вне открытой заявки также возвращает актуальное меню. `/start` во время подачи заявки сохраняет черновик и возвращает его текущие кнопки.
-
-Игрок открывает бота, отправляет `/start` и нажимает **«Регистрация»** (или `/register`). Он вводит точный ник основы; бот сохраняет заявку и присылает администраторам карточку с именем в Telegram, необязательным username, числовым ID и указанной основой. Кнопки **«Подтвердить»** / **«Отклонить»** работают только у пользователей из `TELEGRAM_ADMIN_IDS` в личном чате с ботом. При подтверждении бот создаёт постоянную привязку и сообщает игроку о решении. После отказа можно подать заявку заново. Ни username, ни ручной сбор ID для регистрации не нужны.
-
-Привязка не создаётся до решения администратора. Одна ожидающая заявка на пользователя; повторное нажатие кнопки решения не меняет уже сохранённый результат. Регистрация не заменяет существующую активную привязку, а подтверждение блокируется, если указанная основа уже привязана к другому аккаунту. Спорные соответствия КЛ разбирает вручную. Привязка и участие в текущем месяце независимы: регистрация не требует наличия основы в текущем DKP-составе и не начисляет DKP.
-
-Команда `/registrations` показывает ожидающие заявки страницами с теми же кнопками. Заявки и уведомления хранятся в SQLite; временные ошибки доставки повторяются после перезапуска. Если администратор ещё не открыл бота или заблокировал его, откройте личный чат и используйте `/registrations`. `/cancel` или «Отмена» отменяет ввод ника до отправки заявки; уже отправленная заявка ждёт решения КЛ. Подтверждённую основу игрок самостоятельно изменить не может.
-
-Регистрационные уведомления доставляет отдельная очередь внутри процесса бота, независимо от `REPORT_DESTINATION=agent`. Они не включают отчёты КРП. После обновления выполните `alembic upgrade head` (Docker-сервис `migrate`): миграция `0002` добавляет только таблицы регистрации, существующие привязки и заявки КРП сохраняются.
-
-Прямая административная привязка также доступна. После первого обращения игрока администратор может выполнить:
+In the demonstration, the external agent's observations are supplied as fixtures. The application's validator and report formatter produce:
 
 ```text
-/bind @player TokyoDance
+CRP-DEMO-001 — DemoMain
+Период: Декабрь 2026
+Подано учеников: 3
+PASS: 1  REVIEW: 1  FAIL: 1
+Потенциальное DKP: 10
 ```
 
-Telegram не позволяет боту разрешить произвольный личный `@username` в ID. До первого сообщения игрока используйте числовой ID:
+| Recruit | Evidence in the fixture | Validated recommendation |
+| --- | --- | --- |
+| Orion | Clan membership confirmed; contribution 10,000 | Pass |
+| Lyra | Contribution cannot be read reliably | Manual review |
+| Vega | Contribution 9,000, below the required 10,000 | Fail, even though the supplied agent response said pass |
 
-```text
-/bind 123456789 TokyoDance
+**A pass is a recommendation, not an award.** The report states that the submission awaits manual review. The agent cannot approve points in the ledger.
+
+### 3. Manual decision → updated balance
+
+The administrator reviews the evidence and changes the status in Google Sheets. Sheet formulas determine the balance; the bot displays it.
+
+| Demo balance | Before manual approval | After manual approval |
+| --- | ---: | ---: |
+| Recruit points | 0 | 10 |
+| Total | 300 | 310 |
+
+These are two synthetic Sheet-value fixtures illustrating the display before and after a decision. The demo does not connect to Sheets or modify a real balance.
+
+**[Read the complete walkthrough and actual message output →](docs/examples/README.md)**
+
+## What makes the workflow dependable
+
+- **Explicit authority:** Google Sheets owns balances. SQLite stores identities, drafts, submissions, jobs and processing state.
+- **Checks after AI:** typed responses and deterministic rules check submission identity, evidence references, roster eligibility, duplicates and contribution thresholds. This validates the response against known context; it does not prove that the agent read an image correctly.
+- **Human approval:** the agent writes pending-review results. Final confirmation or rejection belongs to the administrator.
+- **Period boundaries:** a submission belongs to its submission month, even when review happens later. Eligibility is checked against the relevant roster.
+- **Recovery:** persistent drafts, job checkpoints and deduplicated ledger writes support retries. Ambiguous Telegram delivery can still result in a repeated notification; this is not an exactly-once messaging guarantee.
+- **Member self-service:** participants can view their balance and manage alternate characters without a separate web panel.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    member["Member in Telegram"] --> bot["Bot: registration and submissions"]
+    bot --> state["SQLite: drafts, evidence and jobs"]
+    state --> agent["External screenshot-review agent"]
+    agent --> checks["Schema and business-rule validation"]
+    checks --> pending["Google Sheets: pending review"]
+    pending --> admin["Administrator reviews evidence"]
+    admin --> ledger["Google Sheets: confirmed ledger"]
+    ledger --> bot
 ```
 
-Привязка сохраняется за user_id при смене username и между месяцами. Повторный `/bind` меняет её только по команде администратора. Игрок может лишь предложить ник на проверку через регистрацию. Привязать можно и персонажа вне текущего состава; eligibility проверяется отдельно.
+**Stack:** Python 3.12+, aiogram 3, SQLAlchemy 2, SQLite in WAL mode, Alembic, Pydantic, Google Sheets API, Docker Compose. Dependencies are locked with `uv`.
 
-Игрок нажимает «Внести учеников», вводит `Twink1, Twink2, Twink3`, отправляет минимум два разных скриншота и нажимает «Готово». До этого момента нет ни submission, ни резервирования учеников. Альбомы и последовательные фото поддерживаются; также можно отправлять JPEG/PNG/WebP документами до 20 МБ. `/cancel` или «Отмена» удаляет черновик. Состояние переживает перезапуск и ошибки API.
+Screenshot interpretation is performed by an **external agent**. The documented workflow uses a separately operated Codex agent through prepare/apply/report commands. File and HTTP adapters are also provided. The repository does not bundle a vision model or an automatically configured model subscription. Scheduling, agent access and any provider costs must be configured separately.
 
-Ники сравниваются без учёта регистра через Unicode NFKC + casefold во всех операциях: регистрация, привязка, окна, составы, ученики, сверка скриншотов и уведомления. `Hardman` / `HardMan` и `Твинхарда1` / `твинхарда1` — одинаковые ники; одно лишь отличие регистра не требует REVIEW/FAIL. Исходное написание сохраняется для отображения. Другие буквы, цифры и похожие кириллические/латинские символы не объединяются. Каждый `prepare` передаёт агенту `nickname_comparison=unicode_nfkc_casefold` и инструкции сравнения; переход периода и недостаточный вклад проверяются независимо. `pending` и `approved` блокируют повтор, `rejected` разрешает новую заявку. Окончательное резервирование выполняется транзакционно и защищено частичным уникальным индексом.
+## Commission a similar workflow
 
-После ручного изменения строк Google Sheet на «Подтверждено»/«Отклонено» worker либо следующая операция с учениками синхронизирует статусы SQLite. Итог DKP всегда читается непосредственно из месячного листа кнопкой «Мой DKP».
+**I build Telegram bots for requests, evidence collection and approval workflows connected to Google Sheets.** This case provides a concrete foundation for that service.
 
-## Уведомления о начислении DKP
+A first project can cover one agreed workflow:
 
-Бот отправляет игрокам личные сообщения о подтверждённых начислениях за учеников, КМы, геройство и прочее. КМы, геройство и прочее читаются из листа «Очередь начислений» (прежнее название — «КМ Очередь»); категория отражается в сообщении. Проверка выполняется отдельной задачей scheduler на VPS примерно раз в минуту после завершения предыдущей проверки. Она работает независимо от ежедневного агента, очереди КРП и места доставки отчёта КЛ. Настройки: `DKP_NOTIFICATIONS_ENABLED=true`, `NOTIFICATION_INTERVAL_SECONDS=60`.
+- Define participants, request fields, attachments, statuses and acceptance criteria.
+- Implement the bot and connect the agreed spreadsheet structure.
+- Add validation, administrator review, status messages and recovery paths.
+- Deploy to the client's infrastructure and hand over source code, configuration instructions and an operator walkthrough.
 
-Источник событий — фактические значения DKP в Google Sheet, а не решение vision-агента. Для КРП используется ключ `submission_id + normalized_student_nickname`, для общей очереди — `award_id + normalized_recipient_main` (прежний `km_id` сохраняет своё значение). Внутренний источник `km` и baseline при переименовании листа сохраняются. Строки таблицы можно переставлять без повторных уведомлений. В сообщении указаны начисление, исходный месяц и текущий общий DKP **за этот месяц**, заново прочитанный из месячного листа перед отправкой.
+AI-assisted attachment review is an optional extension, scoped around the actual documents and examples. A suitable starting point is one form, one review path and one destination table. Price and delivery time depend on those boundaries and available access; hosting and external APIs are agreed separately.
 
-При первом успешном чтении обеих очередей создаётся baseline без рассылки старой истории. Он сохраняется в SQLite и не повторяется при перезапусках. Каждое последующее начисление журналируется отдельно: подтверждение трёх учеников создаёт сообщение на +30, позднее подтверждение ещё двух — на +20. Группировка по заявке/КМ происходит только при подготовке отправки. Изменение суммы существующего начисления, включая отмену до нуля, даёт «Корректировка DKP» с прежней суммой, новой суммой и разницей.
+Examples of adaptations to discuss include field reports with photos, community contribution tracking and internal requests requiring approval. These are potential adaptations, **not additional delivered client cases**. CRM integrations, payments, multilingual interfaces and multi-tenant operation require separate implementation.
 
-Доставка требует только активной постоянной привязки основы к Telegram. Участие в текущем месяце не проверяется. Если привязки нет или она неоднозначна, события остаются `unbound`; после появления однозначной привязки доставляются накопленные события после baseline. История, поглощённая baseline, при регистрации не рассылается. Если исторический лист или строка основы недоступны, уведомление явно сообщает, что общий DKP отсутствует в таблице, вместо выдуманного нуля. Сетевые ошибки чтения откладывают доставку до успешного чтения.
+**To discuss a project:** use the channel where you received this portfolio and send a sample request, who approves it, and the spreadsheet or system that should receive the result. Author: [Artem / voxartemis](https://github.com/voxartemis).
 
-SQLite хранит последний наблюдённый статус каждого начисления, журнал изменений и очередь сообщений; самостоятельного баланса игрока нет. Доставка переживает перезапуск и временные ошибки. Блокировка бота помечает сообщение `blocked`, дальнейшие попытки этого сообщения прекращаются. Исправления одного начисления доставляются по порядку. При потере ответа Telegram возможен повтор уже доставленного сообщения: Telegram не предоставляет ключ идемпотентности отправки. Повторное чтение таблицы новых событий не создаёт.
+## Run the examples locally
 
-После обновления выполните миграции до запуска новых процессов. При необходимости исходное состояние можно зафиксировать отдельно:
+Requires Python 3.12+ and `uv`. Run from the repository root:
 
 ```bash
-docker compose run --rm --no-deps -T bot python -m app.workers.dkp_notify --baseline-only
-docker compose run --rm --no-deps -T bot python -m app.workers.dkp_notify
-docker compose logs --tail 100 scheduler
-```
-
-Первый вызов ничего не отправляет; при уже существующем baseline он ничего не сбрасывает. Обычный запуск использует отдельный `data/dkp-notifier.lock`; занятый lock возвращает код 75. Нельзя удалять журнал или baseline для «перезапуска» доставки. Повторяющиеся ID, некорректные суммы/даты и несогласованные статус/формула останавливают чтение соответствующего источника, не затрагивая другой источник после инициализации. Удаление строки очереди не интерпретируется как отмена: для корректировки оставьте идентификатор и измените сумму/статус в ledger. Прямое изменение H месячного листа без изменения очереди не является отдельным событием начисления.
-
-## DKP по упоминанию в группе
-
-Добавьте `@blackwood_clan_bot` в группу. Для доставки обычного `@упоминания` при текущем
-Privacy Mode можно назначить бота администратором; права удаления сообщений и блокировки
-участников не используются. Альтернатива: отключить Privacy Mode через BotFather
-(`/setprivacy` → бот → `Disable`) и повторно добавить бота в группу, оставив обычным участником.
-Правила доставки: [Telegram FAQ](https://core.telegram.org/bots/faq#what-messages-will-my-bot-get)
-и [Privacy Mode](https://core.telegram.org/bots/features#privacy-mode).
-
-Игрок пишет `@blackwood_clan_bot dkp` или `@blackwood_clan_bot дкп`.
-Регистр тега и команды не важен: `DKP`, `DkP`, `ДКП`, `ДкП` также работают.
-Команда должна быть отдельным словом сразу после тега, через пробел или перенос строки.
-Один тег без команды и произвольный текст после тега бот игнорирует.
-Бот определяет основу по Telegram ID автора и читает его текущий DKP из Google Sheet.
-Ответ приходит в ту же группу и тот же топик, ответом на сообщение игрока. Упоминания
-в подписях к изображениям тоже поддерживаются. Сообщение нужно отправить от личного
-аккаунта: у анонимного администратора или сообщения от имени канала нет доступной
-личной привязки. Остальные сообщения группы не вызывают поиск DKP.
-
-Привязки, подача заявок и административные команды остаются в личном чате с ботом.
-Групповой запрос не изменяет незавершённый личный черновик и не выбирает другого игрока
-по нику из текста сообщения.
-
-## Команды администратора
-
-Для снятия регистрации команды не нужны: **«Участники» → игрок → «Снять регистрацию» → «Да, снять»**. Список активных привязок отсортирован по нику и разбит на страницы; карточка показывает основу, username (если есть) и Telegram ID. «Отмена» возвращает карточку без изменения регистрации. Кнопка находится в первом ряду рядом с «Мой DKP», сохраняя меню из трёх рядов.
-
-Снятие регистрации отключает привязку, закрывает незавершённые формы игрока и отменяет старые ожидающие регистрации/уведомления. История заявок, скриншоты и данные Google Sheet сохраняются. После снятия игрок может подать новую заявку на регистрацию. Старое подтверждение не отключает обновлённую привязку, повторное нажатие безопасно. Действия доступны только администраторам в собственном личном чате с ботом; чужой или пересланный callback не даёт прав. Изменение участия в распределении и финансовых данных выполняется отдельно в таблице.
-
-| Команда | Действие |
-|---|---|
-| `/bind <id или @username> <основа>` | Создать или изменить постоянную привязку |
-| `/unbind <id или @username>` | Отключить привязку, сохранить историю |
-| `/bindings` | Активные привязки |
-| `/registrations` | Заявки на регистрацию с кнопками подтверждения и отклонения |
-| `/pending` | Первые 100 открытых заявок после сверки Sheet |
-| `/submission CRP-20261120-0001` | Данные, статусы учеников и все скриншоты |
-| `/retry CRP-20261120-0001` | Сбросить checkpoint проверки; в режиме agent заявку подхватит ежедневный агент |
-
-Команды работают только в личных сообщениях и только для `TELEGRAM_ADMIN_IDS`. Подтверждение регистрации создаёт только привязку аккаунта к основе; команд подтверждения DKP нет. Если `/retry` встретил занятый worker, повторите после его завершения; журнал содержит причину. Повторная проверка не перезаписывает уже опубликованные строки и ручные решения: новый отчёт нужно сверить с существующей строкой вручную.
-
-## Agent pipeline
-
-Production использует `AGENT_PROVIDER=agent` и `REPORT_DESTINATION=agent`. Проверку выполняет Luna High в отдельном чате Codex, который открывает владелец. Расписание для этого чата — 12:00 по Москве (`Europe/Moscow`; 14:00 в часовом поясе компьютера `Asia/Yekaterinburg`). Прежняя автоматизация в чате разработки приостановлена; промпт нового чата: [agent chat prompt](docs/agent-chat-prompt.txt). Агент подключается по SSH к VPS и сам открывает скриншоты. На компьютере должны быть доступны проект и SSH; приложение должно работать. Локальная SQLite не используется: рабочая БД находится на VPS. Порядок действий и правило конца месяца: [daily agent](docs/daily-agent.md).
-
-CLI служит детерминированным интерфейсом агента. В каталоге проекта на VPS:
-
-```sh
-sudo docker compose exec -T bot python -m app.workers.krp_agent pending
-sudo docker compose exec -T bot python -m app.workers.krp_agent prepare CRP-20261120-0001
-# Строгий VerificationResult поступает в stdin этой команды:
-sudo docker compose exec -T bot python -m app.workers.krp_agent apply CRP-20261120-0001 --stdin
-sudo docker compose exec -T bot python -m app.workers.krp_agent report
-```
-
-`prepare` возвращает свежий контекст, JSON Schema и пути к изображениям; `apply` принимает judgment, повторно проверяет составы/дубли/период и сохраняет результат через существующие сервисы. Обмен файлами `agent/input`/`agent/output` и HTTP vision-provider не требуются. Все команды используют общую блокировку worker. Если локальной БД нет, CLI выдаёт `DatabaseNotFound`, а не создаёт пустую базу.
-
-На VPS scheduler в режиме `agent` обслуживает ручные решения Sheet и готовые checkpoints очереди. Он не выполняет vision сам. При `REPORT_DESTINATION=agent` ни `apply`, ни `report`, ни scheduler не отправляют Telegram-отчёты, включая старые недоставленные сообщения outbox. `report` возвращает сводку из рабочей SQLite и данные для отчёта; агент обязательно публикует итог в своём чате, включая отсутствие новых заявок. Суточные числа учитывают часовой пояс DKP (`Asia/Yekaterinburg`), независимо от московского времени запуска.
-
-Опциональные адаптеры `files` и `http` сохранены для иных интеграций. В этих режимах scheduler запускает полный пакет раз в сутки (`WORKER_INTERVAL_SECONDS=86400`); устаревший checkpoint на три суток пересчитывается при обновлении. Пример и схема: [agent protocol](docs/agent-protocol.md).
-
-Agent adapter возвращает каждого ученика ровно один раз с признаками доказательств, вкладом, `pass/review/fail` и ссылками на изображения. Бизнес-сервис независимо проверяет состав, дубли и порог **10000**; недостоверные данные требуют ручного разбора. Каждый результат направляется в Sheet только как **«На проверке»**, независимо от AI-вердикта. КЛ получает отчёт; реальные DKP появляются только после ручного подтверждения в Sheet.
-
-## Периоды и задержки
-
-`submitted_at` — неизменное время Telegram-сообщения «Готово», захваченное до сетевых проверок; в схеме это поле `created_at` с явным read-only alias. Дата строки B в Sheet берётся из него в `TIMEZONE`, а не из времени worker. Сохраняются название и начало периода подачи. Даже если обработка самого сообщения пересекла границу периода, начисление не переносится: период определяется по дате сообщения, а текущая eligibility проверяется отдельно.
-
-Один resolver читает год и месяц поля «Начало месяца» и выбирает **календарный месяц**: `[1-е число, 1-е число следующего месяца)`. В интерфейсе это 1-е–последнее число включительно. Название листа не зашито; длина месяца и високосный февраль учитываются календарём. Запуск системы 18 ноября не сдвигает период: ноябрь 2026 заканчивается 30 ноября. В B6 указывается 1-е число; месячные формулы используют нижнюю границу `EOMONTH(B6, -1) + 1` и верхнюю `EOMONTH(B6, 0) + 1`, поэтому случайный день внутри B6 не создаёт скользящий месяц. Два листа одного календарного месяца требуют явного выбора; без листа нового месяца предыдущий не продлевается.
-
-Если заявку обработали после смены периода, она остаётся в исходном периоде по `submitted_at`; worker повторно читает исходный и актуальный составы. Сам переход периода не доказывает его закрытие или выплату, но всегда требует ручного разбора КЛ. Закрытый период не переоткрывается и не меняется автоматически. Для записи нужны подготовленные пустые строки с F, ссылающейся на исходный период; команда `repair --period 'Название листа'` позволяет явно подготовить их после решения КЛ. Не меняйте F у исторических занятых строк. При несовпадении сохранённого начала периода или даты подачи с интервалом листа экспорт останавливается с уведомлением КЛ, а дата не переносится.
-
-При исправлении старого старта `18.11.2026` сохранённые `period_start` ноябрьских заявок согласовываются с `01.11.2026` отдельной обслуживающей операцией с резервной копией. `submitted_at`, ID, название исходного листа и ручные финансовые решения сохраняются. Московское время запуска агента не меняет финансовый часовой пояс: заявка от 30 ноября 23:59:59 по Екатеринбургу остаётся в ноябре при декабрьской проверке.
-
-`DKP_ACTIVE_SHEET` выбирает вкладку, но не расширяет её месяц: текущая операция проверяет текущую дату, а определение периода подачи — дату сообщения. Устаревший override выдаёт ошибку. Для обработки старой заявки worker отдельно читает её исторический лист, сохраняя исходные границы.
-
-`DKP_ACTIVE_SHEET` — явный override для диагностики/восстановления; не используйте старый override как постоянную настройку. Без подходящего месячного листа DKP-операции прекращаются с ошибкой.
-
-## Локальная разработка
-
-```sh
 uv sync --frozen
-uv run alembic upgrade head
-uv run python -m app.main
-uv run python -m app.workers.krp_verify
+uv run python scripts/demo_case.py
 uv run pytest -q
-uv run ruff check app tests migrations
-uv run alembic check
+uv run ruff check app tests scripts/demo_case.py
 ```
 
-`.env` загружается из текущего каталога проекта. Можно использовать `python -m venv .venv` и `pip install -e .`, но `uv sync --frozen` обеспечивает воспроизводимые версии.
+The demonstration uses real formatters and validation with synthetic inputs. It needs no bot token, Google credentials, database or live model. It does not send Telegram messages. The committed output is in [`docs/examples/demo-output.txt`](docs/examples/demo-output.txt).
 
-## Структура
+The test suite includes Telegram handler, registration, persistence, Sheets, agent protocol, verification, notification and end-to-end scenarios. Integration boundaries are mocked in tests; passing them is not a live-service health check.
 
-```text
-app/
-  config.py                  ENV и валидация
-  main.py                    запуск одного Telegram-бота
-  db/                        модели, repository, транзакции
-  telegram/                  общий transport, меню, durable FSM, admin
-  modules/dkp/               handlers, сервис заявок, verification
-  modules/bosses/             граница будущего модуля
-  modules/events/             граница будущего модуля
-  integrations/sheets/       источник DKP, очередь, doctor/repair
-  integrations/agents/       протокол, files и HTTP adapters
-  workers/krp_verify.py      обработка и outbox
-  scheduler/                 отдельный планировщик
-migrations/                  Alembic
-tests/                       транзакции, FSM, Sheet, worker
-docs/                        схема интеграций и ограничения
-```
+## Run your own deployment
 
-Будущие модули добавляют собственные routers/services и пункты `telegram/menu.py`. Telegram transport и scheduler не используют игровые модели как центральную модель проекта.
+Read the [operations guide](docs/operations.ru.md) before starting a live bot. You need your own Telegram token, administrator IDs, Google service account, a spreadsheet matching the documented schema, persistent storage and a separately configured agent if you want screenshot review.
 
-## Надёжность и эксплуатация
+**Set your own `GOOGLE_SPREADSHEET_ID`.** Existing configuration and operational documentation contain references to the original deployment; do not treat them as shared demo resources. Keep `.env`, credentials and runtime data out of Git. Deployment-specific network settings must be reviewed for your host.
 
-- SQLite: WAL, foreign keys, busy timeout, `BEGIN IMMEDIATE` и уникальный индекс активных учеников.
-- Sheets: запись в существующие подготовленные строки по ключу «submission + нормализованный ник»; перед повтором после неопределённого сетевого ответа читаются ключи. `RAW` предотвращает интерпретацию пользовательских ников как формул. F/J/K и ручной статус существующих строк сохраняются.
-- Worker: process lock, checkpoint структурированного ответа до записи, восстановление processing после аварии, outbox после успешной записи. Статус `pass` не меняет ученика на approved.
-- При SIGTERM worker завершает текущую заявку и прекращает брать следующие. Scheduler ждёт до 150 секунд; если внешняя операция не завершилась, checkpoint обеспечивает восстановление после принудительной остановки.
-- Telegram не предоставляет ключ идемпотентности отправки сообщений. После сбоя между доставкой отчёта и сохранением отметки возможен повтор **сообщения**, но не строки ledger.
-- При ручном редактировании очереди не вставляйте строки и не заполняйте одновременно с worker пустые резервные строки: Sheets API не имеет compare-and-set для клеток. Сортируйте через фильтры, сохраняйте ID и ники.
-- Перед обновлением сделайте резервную копию Sheet и данных. Для простой согласованной копии SQLite: `docker compose stop bot scheduler`, скопируйте весь `data` вместе с WAL/SHM, затем `docker compose up -d`. Не копируйте только открытый `.sqlite3` без WAL.
-- После добавления декабря подготовьте замороженный состав и корректную дату начала, уберите override и выполните doctor/repair для **пустых** строк. Бот не создаёт месяцы и не меняет финансовые формулы по собственной инициативе.
+## Documentation
 
-## Troubleshooting
+| Document | Purpose |
+| --- | --- |
+| [Examples — English](docs/examples/README.md) / [Русский](docs/examples/README.ru.md) | Reproducible scenarios and message output |
+| [Operations guide (RU)](docs/operations.ru.md) | Installation, configuration, commands and recovery |
+| [Google Sheets schema](docs/sheets.md) | Ledger structure and status rules |
+| [Agent protocol](docs/agent-protocol.md) | External review contract |
+| [Agent operations](docs/daily-agent.md) | Scheduled processing and manual decisions |
+| [Project boundaries](docs/project-boundaries.md) | Repository and deployment dependencies |
+| [End-to-end tests](tests/test_end_to_end.py) | Executable workflow coverage |
 
-| Симптом | Проверка |
-|---|---|
-| `Unauthorized` / бот не стартует | Токен BotFather, непустые `TELEGRAM_ADMIN_IDS`, `.env` |
-| `Conflict: terminated by other getUpdates` | Оставить один polling-процесс; убрать старый webhook отдельно в Bot API, если он был установлен |
-| `/bind @player` не находит игрока | Игрок отправляет `/start`; либо используйте числовой ID |
-| Google 403/404 | Sheets API включён, service account добавлен редактором, spreadsheet ID верный |
-| Формулы читаются, но `doctor` и DKP дают сетевой таймаут | Сравнить чтение `FORMULA` с `UNFORMATTED_VALUE`: если второе зависает даже для одной текстовой ячейки, проблема в выдаче вычисленных значений книги. Не подменять баланс локальным расчётом; повторить `doctor` после восстановления Sheets |
-| Нет активного периода | «Начало месяца» является датой, заголовки совпадают; `doctor`, временный override |
-| J не допускает повтор rejected | `repair` → проверить план → `repair --apply` |
-| F ссылается на другой месяц | Явный `repair --period 'Месяц Год'` после проверки исходного периода заявки |
-| Очередь заполнена | Подготовлены строки 2–500. Расширение требует совместного изменения диапазонов финансовых формул и адаптера, не просто добавления строк |
-| Worker ждёт files-ответ | Проверить `data/agent/input`, сохранить валидный output и запустить `--submission`, без `--retry` |
-| Worker failed | Логи по `submission_id`; `doctor`; исправить доступ/формат и повторить. Тексты произвольных ответов API и секреты в лог не пишутся |
-| КЛ не получил отчёт | Проверить отдельный чат агента и его расписание; компьютер и Codex должны работать. `krp_agent report` возвращает данные отчёта, Telegram-доставка отключена |
-| Черновик после рестарта | Это ожидаемо; продолжить или `/cancel` |
-| SQLite locked | Все процессы используют тот же локальный DATA_DIR; проверить сторонние долгие транзакции, не отключать уникальный индекс |
-
-В первоначальной среде разработки Docker отсутствовал; затем образ собран и запущен на VPS,
-как описано ниже. Автотесты используют имитацию внешних API; действующие credentials отдельно
-проверены через Telegram и Google Sheets при развёртывании.
-
-## Развёрнутый VPS
-
-На сервере `artin@185.190.140.250` проект размещён в `/home/artin/blackwood-bot`.
-Docker-образы собраны на Ubuntu 22.04; миграции выполнены. Токен, admin ID и доступ
-Google service account проверены настоящими API.
-
-20.11.2026 после отдельного согласования создана
-[резервная копия Google Sheet](https://docs.google.com/spreadsheets/d/1ThkkhSeRca8YjzezANFyS-S4RYNTEnyuknZfswuyAVE/edit)
-и исправлены 499 формул только в `КРП Очередь!J2:J500`:
-`COUNTIF` заменён на `COUNTIFS` с исключением статуса `Отклонено`.
-Повторное чтение подтвердило все формулы, сохранность соседних ячеек,
-форматов и валидаций. Отчёт: `data/krp-j-repair-20261120.json`.
-Начисление по-прежнему зависит от ручного статуса `Подтверждено`.
-По указанию владельца создана привязка `382892902 → TokyoDance`.
-
-При первоначальной проверке 20.11.2026 чтение рассчитанных значений зависало.
-При повторной диагностике в той же книге с лимитом 5 секунд проблема не
-воспроизвелась: `values.get(UNFORMATTED_VALUE)`, `spreadsheets.get` с
-`includeGridData=true` без маски и отдельный запрос `effectiveValue` через маску
-вернули свежие результаты после каждого изменения тестового входа.
-Проверено также первичное чтение каждым API-путём сразу после отдельной записи,
-без промежуточного запроса, который мог бы инициировать пересчёт. Устаревший кэш
-не подтверждён; причина предыдущих таймаутов не установлена.
-Существующая `Ноябрь 2026!H9` во всех трёх ответах содержала 300.
-Скрипт: `scripts/reproduce_sheets_calculation.py`; отчёты:
-`data/sheets-calculation-repro.json`, `data/sheets-existing-cell-probe.json`.
-Тестовый лист удалён, свойства и исходные листы книги сохранены.
-API сообщает `autoRecalc=ON_CHANGE`; отдельный режим Calculation Mode —
-`Automatic`, подтверждён пользователем в настройках Sheets 20.11.2026.
-
-Попутно исправлены ошибки адаптера: сравнение формул учитывает разделитель `;`
-в русской локали, сохраняя литералы и строгую проверку ручного подтверждения;
-просмотр DKP пропускает пустые строки состава с формулами в остальных колонках.
-Локальная копия баланса вместо Sheet не используется.
-После обновления контейнеров проверка с VPS прошла: 499 свободных строк,
-0 старых формул повторов, 0 несовпадающих ссылок на период; очередь готова
-к экспорту. `TokyoDance`: КМ 300, КРП 0, ручное 0, герой 0, всего 300 DKP,
-выплата пока не задана. Снимок результата: `data/runtime-sheets-check.json`.
-Проверки кода: 92 tests passed, Ruff passed.
-
-На этом сервере уже работают RustDesk, Amnezia VPN и reverse proxy transcript-yt.
-Поэтому файл `deploy/vps.compose.yml` установлен рядом с основным Compose-файлом как
-`docker-compose.override.yml`. Compose подхватывает его автоматически. Все четыре
-сервиса используют `network_mode: host`, UID/GID `1000:1000`, `cap_drop: ALL` и
-`no-new-privileges`. Бот работает через polling и не открывает слушающих портов.
-Сборка также использует сеть host. Новые bridge-сети, подсети и NAT не создаются.
-Для каждого сервиса установлены пределы 512 МБ RAM, 0.75 CPU и 128 процессов.
-
-Проверка состояния и журналов:
-
-```sh
-ssh artin@185.190.140.250
-cd /home/artin/blackwood-bot
-sudo docker compose ps
-sudo docker compose logs --tail 100 bot scheduler
-```
-
-Обновлять и перезапускать нужно только сервисы этого Compose-проекта. Не меняйте
-настройки Docker daemon, UFW, Caddy или сети VPN ради работы бота.
-Секреты имеют права `600`, каталог проекта — `700`.
-
-До и после запуска сохранены `data/network-before.json` и `data/network-after.json`.
-Проверка подтвердила неизменность маршрутов IPv4/IPv6, policy rules, NAT, Docker-сетей,
-слушающих портов, контейнеров RustDesk/VPN, конфигурации и процессов Caddy/transcript-yt.
-Динамические списки блокировок Fail2ban сравниваются отдельно.
-
-```sh
-sudo python3 scripts/network_snapshot.py snapshot data/network-current.json
-sudo python3 scripts/network_snapshot.py compare data/network-before.json data/network-current.json
-```
-
-Сеть host разделяет сетевое пространство сервера: контейнеру доступны его localhost-сервисы.
-Здесь этот режим выбран для сохранения существующей сетевой топологии; повышенные права,
-Docker socket и capabilities контейнерам не выдаются.
+The implemented product is the DKP workflow. The `events` and `bosses` packages are placeholders, not delivered features. No open-source license is currently included; public visibility alone does not grant a reuse license.
