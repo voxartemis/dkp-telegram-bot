@@ -1,8 +1,8 @@
 # BlackWood Bot
 
 Корень проекта — каталог, содержащий этот файл, `pyproject.toml` и `docker-compose.yml`.
-Все команды разработки выполняются из него. Родительский каталог L2Agent,
-его `tools`, Node.js-пакеты и настройки не являются зависимостями бота.
+Рабочая папка на этом компьютере — `D:\User\blackwood-bot`.
+Выполняйте команды из корня репозитория.
 
 - Установка окружения: `uv sync --frozen`. Проверки: `uv run pytest -q`, `uv run ruff check app tests`.
 - Запуск и конфигурация: `docs/operations.ru.md`. Кейс: `README.md` / `README.ru.md`. Формат ledger: `docs/sheets.md`.

@@ -1,5 +1,4 @@
 {
-  "source_repository": "https://github.com/voxartemis/l2agent.git",
   "source_head": "c335373af0d3b6de4519c02d8265aa4af3898392",
   "split_head": "0eba78fb49e78740662ca97ace17a8be3f279402",
   "method": "git subtree split --prefix=blackwood-bot",

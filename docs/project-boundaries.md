@@ -35,8 +35,6 @@ Telegram, Google Sheets, SSH и приложение Codex остаются вн
 из-за нового корня дерева. Соответствие записано в `repository-migration.json`.
 
 Репозиторий не использует общие объекты или alternates исходного Git.
-Исходная копия и история сохранены в `D:\User\L2Agent`; дальнейшая разработка
-ведётся здесь. Production на VPS не перемещён. Remote `origin` указывает на
+Для разработки используйте корень проекта. Remote `origin` указывает на
 [voxartemis/dkp-telegram-bot](https://github.com/voxartemis/dkp-telegram-bot).
 Ветка `main` отслеживает `origin/main`. Репозиторий публичный.
-Старый `voxartemis/l2agent` относится к исходному проекту.
