@@ -163,8 +163,8 @@ async def get_award_snapshot(service, source: str) -> list[AwardSnapshot]:
     return result
 
 
-async def get_award_total(service, recipient_main: str, period_start: date) -> tuple[str, Decimal | None]:
-    from .service import _number
+async def get_award_total(service, recipient_main: str, period_start: date) -> tuple[str, Decimal | None, Decimal | None]:
+    from .service import _monthly_payout, _number
 
     month = period_start.replace(day=1)
     fallback_label = f"{MONTH_NAMES[month.month - 1]} {month.year}"
@@ -173,13 +173,22 @@ async def get_award_total(service, recipient_main: str, period_start: date) -> t
         # corrections belong to their original calendar month.
         period = await service._resolve_period(None, at=datetime.combine(month, time(12), service.timezone))
     except MissingPeriod:
-        return fallback_label, None
+        return fallback_label, None, None
     normalized = normalize_nickname(recipient_main)
     if normalized not in {normalize_nickname(name) for name in period.roster}:
-        return period.title, None
-    rows = await _grid_rows(service, period.title, period.roster_start_row, period.roster_end_row, 8)
-    matching = [r for r in rows if isinstance(_at(r, 0), str) and _at(r, 0).strip()
+        return period.title, None, None
+    rows = await _grid_rows(service, period.title, 1, period.roster_end_row, 9)
+    matching = [r for r in rows[period.roster_start_row - 1:]
+                if isinstance(_at(r, 0), str) and _at(r, 0).strip()
                 and normalize_nickname(_at(r, 0)) == normalized]
     if len(matching) != 1:
         raise SheetsConfigurationError("Состав изменился во время чтения общего DKP.")
-    return period.title, _number(_at(matching[0], 7), blank_zero=False)
+    total = _number(_at(matching[0], 7), blank_zero=False)
+    try:
+        payout = _at(matching[0], 8)
+        sales = _at(rows[0], 1)
+        estimate = None if _MISSING in (sales, payout) else _monthly_payout(sales, payout)
+    except SheetsConfigurationError:
+        # An unavailable estimate must not block delivery of confirmed DKP.
+        estimate = None
+    return period.title, total, estimate

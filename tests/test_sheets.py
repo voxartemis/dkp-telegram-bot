@@ -772,3 +772,16 @@ def test_maintenance_cli_sanitizes_unknown_configuration_errors(monkeypatch, cap
     output = capsys.readouterr().out
     assert "sensitive-credential" not in output
     assert json.loads(output)["error_type"] == "ValueError"
+
+
+@pytest.mark.parametrize("caption", ["Продано", "Любая подпись", ""])
+async def test_horizontal_summary_caption_does_not_control_payout(sheets, caption):
+    service, transport = sheets
+    rows = transport.data["Ноябрь 2026"]
+    rows[0] = [caption, 1000000, "Налог", 100000, "К распред.", 900000]
+    rows[8][8] = 123456.75
+    assert (await service.get_player_dkp("TokyoDance")).payout == Decimal("123456.75")
+    rows[8][8] = 0
+    assert (await service.get_player_dkp("TokyoDance")).payout == 0
+    rows[8][8] = ""
+    assert (await service.get_player_dkp("TokyoDance")).payout is None

@@ -70,6 +70,13 @@ def _number(value, *, blank_zero=True) -> Decimal:
     return result
 
 
+def _monthly_payout(sales, payout) -> Decimal | None:
+    # B1 feeds the monthly formulas. I can evaluate to zero before sales are entered.
+    if sales in (None, "") or payout in (None, ""):
+        return None
+    return _number(payout, blank_zero=False)
+
+
 def _date(value) -> date:
     if isinstance(value, (float, int)) and not isinstance(value, bool):
         try:
@@ -201,7 +208,7 @@ class GoogleSheetsService:
 
         return await get_award_snapshot(self, source)
 
-    async def get_award_total(self, recipient_main: str, period_start: date) -> tuple[str, Decimal | None]:
+    async def get_award_total(self, recipient_main: str, period_start: date) -> tuple[str, Decimal | None, Decimal | None]:
         from .awards import get_award_total
 
         return await get_award_total(self, recipient_main, period_start)
@@ -319,14 +326,12 @@ class GoogleSheetsService:
             hero = _number(hero_value)
         if hero < 0:
             raise SheetsConfigurationError("В колонке «Герой» обнаружено отрицательное начисление DKP.")
-        payout = _cell(row, 8)
-        sales = _find_label(rows[:header], "Продано дропа на")
         return PlayerDKP(
             main_character=str(row[0]), period=period,
             km=_number(_cell(row, 2)), krp=_number(_cell(row, 3)),
             manual=_number(_cell(row, 6)), hero=hero,
             total=_number(_cell(row, 7)),
-            payout=None if payout in (None, "") or sales in (None, "") else _number(payout),
+            payout=_monthly_payout(_cell(rows[0], 1), _cell(row, 8)),
             recruits=_number(_cell(row, 4)),
         )
 

@@ -154,7 +154,7 @@ async def test_unified_queue_keeps_category_and_reads_exact_ledger_amount(sheets
     assert item.amount == Decimal(str(amount))
     assert item.status == "Подтверждено"
     assert item.recipient_main == "TokyoDance"
-    assert await service.get_award_total(item.recipient_main, item.period_start) == ("Ноябрь 2026", Decimal(713))
+    assert await service.get_award_total(item.recipient_main, item.period_start) == ("Ноябрь 2026", Decimal(713), None)
 
 
 @pytest.mark.parametrize("label", ["Герой", "Прочее"])
@@ -278,21 +278,21 @@ async def test_blank_prepared_rows_ignored_but_full_sheet_read_beyond_500(sheets
 async def test_historical_total_ignores_current_roster_and_override_and_uses_ledger(sheets, header):
     service, transport = sheets
     transport.rows["Ноябрь 2026"][1][6] = literal(header)
-    title, total = await service.get_award_total("tokyodance", date(2026, 11, 1))
-    assert (title, total) == ("Ноябрь 2026", Decimal(713))
+    title, total, payout = await service.get_award_total("tokyodance", date(2026, 11, 1))
+    assert (title, total, payout) == ("Ноябрь 2026", Decimal(713), None)
 
 
 async def test_total_uses_latest_literal_and_does_not_read_rules(sheets):
     service, transport = sheets
     transport.rows["Ноябрь 2026"][2][7] = literal(901)
     transport.rows["Ноябрь 2026"][2][7]["effectiveValue"] = {"numberValue": 700}
-    assert await service.get_award_total("TokyoDance", date(2026, 11, 1)) == ("Ноябрь 2026", Decimal(901))
+    assert await service.get_award_total("TokyoDance", date(2026, 11, 1)) == ("Ноябрь 2026", Decimal(901), None)
 
 
 async def test_missing_month_or_original_roster_has_explicit_unavailable_total(sheets):
     service, _ = sheets
-    assert await service.get_award_total("TokyoDance", date(2026, 10, 1)) == ("Октябрь 2026", None)
-    assert await service.get_award_total("TokyoDance", date(2026, 12, 1)) == ("Декабрь 2026", None)
+    assert await service.get_award_total("TokyoDance", date(2026, 10, 1)) == ("Октябрь 2026", None, None)
+    assert await service.get_award_total("TokyoDance", date(2026, 12, 1)) == ("Декабрь 2026", None, None)
 
 
 async def test_ambiguous_period_is_not_silently_treated_as_missing(sheets):
@@ -310,3 +310,18 @@ async def test_api_and_formula_errors_propagate_instead_of_inventing_zero_total(
     transport.error = SheetsUnavailable("transient")
     with pytest.raises(SheetsUnavailable):
         await service.get_award_total("TokyoDance", date(2026, 11, 1))
+
+
+@pytest.mark.parametrize("sales, value, expected", [
+    (1000000, formula(12345.6), Decimal("12345.6")),
+    (0, formula(0), Decimal(0)), ("", formula(0), None),
+    (1000000, formula(error=True), None), (1000000, formula(), None),
+])
+async def test_notification_payout_from_original_month(sheets, sales, value, expected):
+    service, transport = sheets
+    rows = transport.rows["Ноябрь 2026"]
+    rows.insert(0, [literal("Продано"), literal(sales), literal("Налог")])
+    rows[-1].append(value)
+    assert await service.get_award_total("TokyoDance", date(2026, 11, 1)) == (
+        "Ноябрь 2026", Decimal(713), expected,
+    )

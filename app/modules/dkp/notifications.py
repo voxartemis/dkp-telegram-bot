@@ -34,7 +34,7 @@ def signed(value):
     return ("+" if Decimal(value) >= 0 else "") + number(value)
 
 
-def event_text(events, period_title, total):
+def event_text(events, period_title, total, payout):
     first = events[0]
     category = first.label.casefold() if first.source == "km" else ""
     previous = sum((Decimal(e.previous_amount) for e in events), Decimal(0))
@@ -62,6 +62,9 @@ def event_text(events, period_title, total):
     lines.append(f"Период: {period_title}")
     lines.append(f"Всего DKP за этот период сейчас: {number(total)}" if total is not None
                  else "Общий DKP за этот период недоступен в таблице.")
+    if payout is not None:
+        amount = f"{payout:,.0f}".replace(",", " ")
+        lines.append(f"Предварительная выплата за месяц:\n{amount} аден")
     return "\n".join(lines)
 
 
@@ -198,7 +201,7 @@ class AwardNotifier:
                     for event in pending:
                         if len(batch) == 10 or any(e.award_key == event.award_key for e in batch):
                             break
-                        preview = event_text([*batch, event], "М" * 128, Decimal("9" * 32))
+                        preview = event_text([*batch, event], "М" * 128, Decimal("9" * 32), Decimal("9" * 32))
                         if batch and len(preview.encode("utf-16-le")) // 2 > 3500:
                             break
                         batch.append(event)
@@ -275,8 +278,10 @@ class AwardNotifier:
             try:
                 # Refresh the ledger total at delivery/retry, never compute or
                 # persist a second player balance. Text is only an audit of a message.
-                title, total = await self.sheets.get_award_total(events[0].recipient_main, events[0].period_start)
-                message = event_text(events, title, total)
+                title, total, payout = await self.sheets.get_award_total(
+                    events[0].recipient_main, events[0].period_start,
+                )
+                message = event_text(events, title, total, payout)
                 if len(message.encode("utf-16-le")) // 2 > 4096:
                     raise ValueError("Award message exceeds Telegram limit")
                 async with self.repository.write_session() as session:

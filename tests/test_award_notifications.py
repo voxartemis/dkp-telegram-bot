@@ -41,6 +41,7 @@ class Sheets:
         self.rows = {"krp": [], "km": []}
         self.failures = {}
         self.total = Decimal(999)
+        self.payout = None
         self.total_failure = None
         self.total_reads = []
 
@@ -53,7 +54,7 @@ class Sheets:
         self.total_reads.append((recipient_main, period_start))
         if self.total_failure:
             raise self.total_failure
-        return "Ноябрь 2026", self.total
+        return "Ноябрь 2026", self.total, self.payout
 
 
 class Transport:
@@ -130,11 +131,13 @@ async def test_partial_student_approvals_journal_items_and_group_only_new_awards
     await harness.notifier.run_once()
 
     harness.sheets.rows["krp"] = [student(f"Twink{i}", 10 if i < 3 else 0) for i in range(6)]
+    harness.sheets.payout = Decimal("1234567.8")
     harness.sheets.total = Decimal(373)
     await harness.notifier.run_once()
     assert len(harness.transport.messages) == 1
     assert "+30" in harness.transport.messages[0][1]
     assert "373" in harness.transport.messages[0][1]
+    assert "Предварительная выплата за месяц:\n1 234 568 аден" in harness.transport.messages[0][1]
     first = await harness.rows(AwardEvent)
     assert len(first) == 3
     assert {e.student_nickname for e in first} == {"Twink0", "Twink1", "Twink2"}
@@ -569,3 +572,15 @@ async def test_baseline_only_rejects_incomplete_persisted_baseline(harness):
         await harness.notifier.run_once(baseline_only=True)
     assert {state.source for state in await harness.rows(AwardSyncState)} == {"krp"}
     assert not harness.transport.calls
+
+
+async def test_km_delivery_refreshes_estimate_and_omits_missing_payout(harness):
+    await harness.repository.bind("123", "TokyoDance")
+    await harness.notifier.run_once()
+    harness.sheets.rows["km"] = [km(100)]
+    await harness.notifier.run_once()
+    assert "аден" not in harness.transport.messages[-1][1]
+    harness.sheets.payout = Decimal(900000)
+    harness.sheets.rows["km"] = [km(200)]
+    await harness.notifier.run_once()
+    assert "Предварительная выплата за месяц:\n900 000 аден" in harness.transport.messages[-1][1]
